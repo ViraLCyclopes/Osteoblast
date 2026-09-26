@@ -71,8 +71,8 @@ what ACL actually stored.
 from __future__ import annotations
 
 import os
-import struct
 import sys
+import tempfile
 
 import numpy as np
 
@@ -303,10 +303,14 @@ def transcode(cobra_dir, src, dst, species, ms2, keep=None, sep=dtype0.DECO_SEP,
     if widest > len(parents):
         parents, bind_values = cobra["extend_bind_pose"](parents, bind_values, widest)
         say(f"  padded bind to {widest} tracks")
-    if widest < len(parents):
-        raise ValueError(
-            f"{os.path.basename(ms2)} has {len(parents)} bones but the widest clip "
-            f"declares {widest} tracks - the bind would be applied to the wrong bones")
+    elif widest < len(parents):
+        # Not an error. Tracks are index-aligned with bones, `build_database`
+        # slices the per-clip bind to the clip's own width, and Frontier ships
+        # clips authored on a rig other than the one they play on. Worth saying
+        # out loud, because it is ALSO what a mismatched .ms2 looks like.
+        say(f"  note: {os.path.basename(ms2)} has {len(parents)} bones but the "
+            f"widest clip declares {widest} tracks - fine if this is the right "
+            f"rig, wrong .ms2 if it is not")
     bind = cobra["bind_bytes"](parents, bind_values)
     say(f"  bind pose: {len(parents)} bones from {os.path.basename(ms2)}")
 
@@ -328,7 +332,6 @@ def transcode(cobra_dir, src, dst, species, ms2, keep=None, sep=dtype0.DECO_SEP,
                 SCALAR, scalars.shape[1], scalars.shape[0], 1, rate, scalars))
             headers.append({"wrap_optimized": False})
 
-    import tempfile
     with tempfile.TemporaryDirectory(prefix="osteoblast_acl_") as work:
         bound, database, low_bulk, medium_bulk = cobra["build_database"](
             streams, headers, bind, work, parents, bind_values,
@@ -338,6 +341,7 @@ def transcode(cobra_dir, src, dst, species, ms2, keep=None, sep=dtype0.DECO_SEP,
 
     # 5. per clip: the transform blob is database-bound, the scalar blob is not
     report = []
+    geometries = []
     for clip_i, (mi, (samples, scalars)) in enumerate(zip(manis.mani_infos, decoded)):
         transform_i = index_of[clip_i]
         blob = bound[transform_i]
@@ -345,6 +349,7 @@ def transcode(cobra_dir, src, dst, species, ms2, keep=None, sep=dtype0.DECO_SEP,
             raise AssertionError(f"{mi.name}: build_database did not bind this clip")
 
         prefix_start, blob_start = block_geometry(mi)
+        geometries.append((prefix_start, blob_start))
         prefix, posed, layout = container_for(cobra, blob, prefix_start, blob_start,
                                               flag=flag)
 
@@ -363,6 +368,22 @@ def transcode(cobra_dir, src, dst, species, ms2, keep=None, sep=dtype0.DECO_SEP,
     #    name buffer and every block; the bulk tiers are ours to append.
     manis.compressed_header.data = _pad(database)
     manis.save(dst)
+
+    # save() rebuilds `bones_lut` and re-derives every clip's bone min/max
+    # (`update_key_indices`), and those are exactly what size the channel tables
+    # the prefix above was measured against. The values come back out of the same
+    # `channel_to_bone` arrays they went in on, so this has never been observed
+    # to move - but the prefix is already written by then, so if it ever did, every
+    # ACL blob in the file would shift off its 16-byte boundary. Check, do not
+    # assume: `KeysReader` swallows its own failures, so the symptom downstream
+    # would be a clean parse of a broken file.
+    for mi, was in zip(manis.mani_infos, geometries):
+        now = block_geometry(mi)
+        if now != was:
+            raise AssertionError(
+                f"{mi.name}: save() changed the channel-table layout from {was} to "
+                f"{now}, so the ACL container and blob are at the wrong offsets")
+
     with open(dst, "ab") as fh:
         fh.write(_pad(low_bulk))
         fh.write(_pad(medium_bulk))
