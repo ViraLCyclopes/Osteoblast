@@ -239,16 +239,33 @@ One rule: **carry what the source has, invent only what it does not.**
 touches `compression` and `has_list`. Regression:
 `tests/test_manis_acl_writer_matches_known_good.py`.
 
+### The four fixes do NOT explain the crash
+
+Rebuilding the database-backed aardvark with all four fixes in place produces a
+file **byte-identical** to the one that aborted. They are no-ops on the
+PZ -> JWE3 path: the PZ source's dtype already has `unk = 0`, and there is no
+source ACL blob to carry a rate, a flag or a wrap flag from, so every one of them
+falls back to the same invented value as before.
+
+So the four defects were real, and they were found by the right method, but
+**none of them caused the 0xFDEAD**. That cause is still unknown. The fixes
+matter for the JWE3 -> JWE3 rebuild path, where a source's values exist to carry.
+
+Do not read "four bugs fixed" as "the crash is explained" - retesting the
+database form would abort again on the same bytes.
+
 ### Which form to ship, and what is still open
 
 Self-contained is **game-verified** on the deco and is the better clip anyway:
 93,680 B against 603,667 for dtype 0, and 0.044° worst rotation error against the
 database form's 0.230, because nothing is demoted to a lossy LOD tier.
 
-The database form on a scenery deco is **unresolved**. It aborted *before* those
-four fixes, and a PZ source has no ACL to carry `rate`/`flag`/`wrap` from — but
-it does have a dtype, and `unk` was being zeroed there too, which is now fixed.
-Worth retesting; not needed for scenery, since self-contained works.
+The database form on a scenery deco is **unresolved and unexplained**. The
+output is byte-identical before and after the four fixes, so retesting it as-is
+would abort again. Anyone picking this up needs a new hypothesis, not another
+launch. It is also not needed for scenery: self-contained works, and for a small
+number of clips it is smaller AND more accurate. The database form's real value
+is many clips, where the bulk streams instead of residing.
 
 ### How to build it
 
