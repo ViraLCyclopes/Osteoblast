@@ -8,8 +8,9 @@ superseded — its "next task" is done. Its process lessons are repeated at the
 bottom because they kept being relevant.
 
 **Where this stands.** §1 is game-verified: a PZ clip plays in JWE3 as dtype 0.
-§4 is the compressed path, written and fully gated offline but **not yet run in
-game** — that is the next thing to do, and §4's "Next" list says how.
+§4 is now game-verified too — a from-scratch ACL bundle plays on the same deco,
+**but only self-contained**; the database-backed form aborts the game. That
+asymmetry is the main thing to carry forward.
 
 ---
 
@@ -195,8 +196,74 @@ type across many formats and not worth changing for 0.0067°.
 
 ## 4. What shipped: ACL bundles written from scratch
 
-**DONE this session, offline. NOT yet tested in game.** `core/acl.py` writes a
-database-backed JWE3 ACL bundle from decoded samples, with no vanilla donor.
+**GAME-VERIFIED 2026-09-26.** A from-scratch JWE3 ACL bundle plays on the
+VLAardvark scenery deco. No vanilla donor anywhere in the pipeline.
+
+### It was our writer, not the loader — four invented fields
+
+The database-backed form aborted the game with **0xFDEAD** on this deco, and the
+first explanation written down was "the scenery loader cannot mount the anim
+streams". That was wrong, and two of the things offered as evidence were not
+evidence at all:
+
+- *"No Scenery OVL ships Anim streams"* is **vacuous**: vanilla JWE3 ships no
+  animated scenery, so the census could not discriminate either way.
+- *Lowercase `anim_l0` vs vanilla `Anim_L0`* is **not** a fault: 139 shipped
+  scenery OVLs from working mods carry lowercase `models_l0`, and 392 vanilla
+  scenery OVLs stream `Models_L0`.
+
+And the inference was wrong-headed regardless: `VLAnimatedDinosaurDecos` is a
+scenery mod that plays **vanilla dinosaur clips**, which are database-backed. It
+ships no manis and no streams of its own - the bulk lives in the dinosaur's OVL,
+which mounts its own. So a scenery prefab plainly *can* play a database-backed
+clip.
+
+**The gate that found the real problem**: `write_bundle` must reproduce
+`manis_database_cmd.py` **byte for byte** on the same input. That script is
+game-verified but it SPLICES - preamble, ManiInfo array and database position all
+come from the original - so everything it does not touch is preserved for free. A
+from-scratch writer invents those, and every invented value is a place to
+silently disagree with the game. It found four, and **no other check could see
+any of them** - every offline gate passed, the bundle round-tripped through the
+packer byte-identically, and the samples decoded back correctly:
+
+| field | we wrote | the source had |
+|---|---|---|
+| dtype `unk` | forced 0 | 1, on 15 of 17 clips |
+| container flag (0x7C) | forced 1 | 0, on 5 of 17 clips |
+| `sample_rate` | recomputed `(n-1)/duration` | a fixed 30.00029945373535 |
+| `wrap_optimized` | hardcoded False | per clip — and the SCALAR blob keeps its own, independent of the transform's |
+
+One rule: **carry what the source has, invent only what it does not.**
+`write_bundle` now takes `rates` / `flags` / `wraps`, and `set_acl_dtype` only
+touches `compression` and `has_list`. Regression:
+`tests/test_manis_acl_writer_matches_known_good.py`.
+
+### Which form to ship, and what is still open
+
+Self-contained is **game-verified** on the deco and is the better clip anyway:
+93,680 B against 603,667 for dtype 0, and 0.044° worst rotation error against the
+database form's 0.230, because nothing is demoted to a lossy LOD tier.
+
+The database form on a scenery deco is **unresolved**. It aborted *before* those
+four fixes, and a PZ source has no ACL to carry `rate`/`flag`/`wrap` from — but
+it does have a dtype, and `unk` was being zeroed there too, which is now fixed.
+Worth retesting; not needed for scenery, since self-contained works.
+
+### How to build it
+
+    python anim.py run <folder-or-manis> -o <out> --species vlaardvark         --clips restloop01 --ms2 <converted JWE3 models.ms2>
+
+or, in VLAardvark, `python build_aardvark.py --acl --install`. `--acl-database`
+selects the dinosaur form; without it you get the self-contained one, which is
+what scenery needs.
+
+`--ms2` supplies the bind pose ACL uses as its per-track defaults, so it must be
+the rig the clips were authored on.
+
+### The database form, for when the target IS a dinosaur
+
+`core/acl.py` also writes the database-backed layout with no vanilla donor.
 
     python anim.py run <folder-or-manis> -o <out> --species vlaardvark \
         --clips restloop01 --drop-floats --ms2 <converted JWE3 models.ms2>
