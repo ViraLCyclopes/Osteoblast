@@ -20,6 +20,21 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core import convert as core_convert  # noqa: E402
+from core import pz as core_pz  # noqa: E402
+
+# Two source games, two different jobs.  JWE2 and JWE3 share the ChunkedMesh
+# container so that conversion rewrites fields in place; Planet Zoo uses
+# NewMeshData and has to be re-chunked.  See core/pz.py.
+BACKENDS = {
+    core_convert.SOURCE_VERSION: ("JWE2", core_convert),
+    core_pz.SOURCE_VERSION: ("Planet Zoo", core_pz),
+}
+
+
+def backend_for(version: int):
+    """(label, module) for a source version, or (None, None) if unsupported."""
+    label, module = BACKENDS.get(int(version), (None, None))
+    return label, module
 
 
 def gather(target: str) -> list[str]:
@@ -38,23 +53,40 @@ def cmd_inspect(args) -> int:
     if not files:
         print("no .ms2 found under %s" % args.target)
         return 1
-    print("%-52s %-6s %-8s %-10s %s" % ("file", "ver", "models", "stale255", "badBounds"))
+    print("%-44s %-5s %-11s %-8s %-9s %s"
+          % ("file", "ver", "source", "meshes", "tris", "notes"))
     needs = 0
     for path in files:
+        name = os.path.basename(path)[:44]
         try:
-            info = core_convert.inspect(path)
+            version = core_convert.read_version(path)
         except Exception as error:  # noqa: BLE001
-            print("%-52s ERROR %s" % (os.path.basename(path)[:52], error))
+            print("%-44s ERROR %s" % (name, error))
             continue
-        flag = ""
-        if info["version"] == core_convert.SOURCE_VERSION:
-            needs += 1
-            flag = "  <- convertible"
-        print("%-52s %-6s %-8s %-10s %s%s" % (
-            os.path.basename(path)[:52], info["version"], info["models"],
-            info["stale_parents"], info["bad_bounds"], flag))
-    print("\n%d file(s), %d at v%d and convertible"
-          % (len(files), needs, core_convert.SOURCE_VERSION))
+        label, module = backend_for(version)
+        if module is None:
+            why = ("already JWE3" if int(version) == core_convert.TARGET_VERSION
+                   else "not a convertible source")
+            print("%-44s %-5s %-11s %-8s %-9s %s"
+                  % (name, version, "-", "-", "-", why))
+            continue
+        try:
+            info = module.inspect(path)
+        except Exception as error:  # noqa: BLE001
+            print("%-44s %-5s %-11s ERROR %s" % (name, version, label, error))
+            continue
+        needs += 1
+        if module is core_pz:
+            notes = "rechunk %s, %d roots" % (info["container"], info["roots"])
+        else:
+            notes = "stale255=%d badBounds=%d" % (info["stale_parents"],
+                                                  info["bad_bounds"])
+        print("%-44s %-5s %-11s %-8s %-9s %s"
+              % (name, version, label, info.get("meshes", info.get("models")),
+                 info.get("tris", "?"), notes))
+    print("\n%d file(s), %d convertible (sources: %s)"
+          % (len(files), needs,
+             ", ".join("%s=v%d" % (l, v) for v, (l, _) in sorted(BACKENDS.items()))))
     return 0
 
 
@@ -70,14 +102,23 @@ def cmd_run(args) -> int:
             else os.path.basename(path)
         destination = os.path.join(args.output, relative)
         try:
-            info = core_convert.inspect(path)
-            if info["version"] != core_convert.SOURCE_VERSION:
-                print("  skip  %-46s already v%s" % (relative[:46], info["version"]))
+            version = core_convert.read_version(path)
+            label, module = backend_for(version)
+            if module is None:
+                why = ("is already JWE3" if int(version) == core_convert.TARGET_VERSION
+                       else "is not a convertible source")
+                print("  skip  %-46s v%s %s" % (relative[:46], version, why))
                 skipped += 1
                 continue
-            report = core_convert.convert(path, destination)
-            print("  ok    %-46s parents fixed=%-4d bounds zeroed=%-3d"
-                  % (relative[:46], report["fixed_parents"], report["zeroed_bounds"]))
+            report = module.convert(path, destination)
+            if module is core_pz:
+                print("  ok    %-46s %-11s parents=%-3d chunks=%-6d tris=%d"
+                      % (relative[:46], label, report["widened_parents"],
+                         report["chunks"], report["tris"]))
+            else:
+                print("  ok    %-46s %-11s parents=%-3d bounds zeroed=%d"
+                      % (relative[:46], label, report["fixed_parents"],
+                         report["zeroed_bounds"]))
             converted += 1
         except Exception as error:  # noqa: BLE001
             print("  FAIL  %-46s %s" % (relative[:46], error))

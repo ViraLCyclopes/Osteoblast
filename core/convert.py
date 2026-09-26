@@ -77,6 +77,19 @@ def _ms2_class(cobra_dir: str | None):
     return Ms2File
 
 
+def read_version(path: str, cobra_dir: str | None = None) -> int:
+    """Just the source version.
+
+    Used to choose a backend, so it must make NO assumption about the mesh
+    container - a Planet Zoo file has no `tris_count`, and probing with a
+    JWE2-specific inspect() is what broke dispatch once already.
+    """
+    Ms2File = _ms2_class(cobra_dir)
+    model = Ms2File()
+    model.load(path, read_bytes=True)
+    return int(model.context.version)
+
+
 def inspect(path: str, cobra_dir: str | None = None) -> dict:
     """Version, counts and the two things that go wrong, without converting."""
     Ms2File = _ms2_class(cobra_dir)
@@ -96,9 +109,12 @@ def inspect(path: str, cobra_dir: str | None = None) -> dict:
         if int(info.num_meshes) == 0
         and (float(info.radius) != 0.0 or float(info.bounds_min.x) != 0.0)
     )
+    meshes = [w.mesh for i in model.model_infos for w in i.model.meshes]
     return {
         "version": model.context.version,
         "models": len(model.model_infos),
+        "meshes": len(meshes),
+        "tris": sum(int(getattr(m, "tris_count", 0)) for m in meshes),
         "buffers": len(model.buffer_infos),
         "bone_infos": len(bone_infos),
         "stale_parents": stale_parents,

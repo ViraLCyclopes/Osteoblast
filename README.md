@@ -1,10 +1,11 @@
 # Osteoblast
 
-Converts a JWE2 model (MS2 **v52**) into a JWE3 one (**v55**, as cobra-tools
-counts it — see below, because that is not the number the game ships).
+Converts a **JWE2** (MS2 **v52**) or **Planet Zoo** (**v50**) model into a JWE3
+one (**v55**, as cobra-tools counts it — see below, because that is not the
+number the game ships).
 
 An *osteoblast* is the cell that lays down new bone on an existing scaffold.
-This lays down a JWE3 skeleton on JWE2 geometry.
+This lays down a JWE3 skeleton on geometry from another Cobra game.
 
 ## About that version number
 
@@ -25,6 +26,28 @@ vanilla carries 54. That difference is **game-verified as harmless** — the
 Indominus Rex Paddock buildings ship with 55 in all four ms2 files and render and
 place correctly. Measured 2026-09-25: vanilla `GST_PhotoPoint` and
 `OPS_RangerPost` report 54, the installed Indominus paddock reports 55.
+
+## Two sources, two different jobs
+
+**JWE2 → JWE3 is a field rewrite.** Both store geometry in a `ChunkedMesh`, so
+the conversion edits version-dependent fields in place.
+
+**Planet Zoo → JWE3 is a rebuild.** PZ uses a different container —
+`NewMeshData`, unchunked — so flipping the game and saving fails outright with
+`BufferError: Failed writing 'MeshDataWrap.mesh'`. The geometry has to be
+re-chunked, which `core/pz.py` does.
+
+The chunking algorithm is *not* reimplemented: `plugin/modules_export/
+mesh_chunks.py` in cobra-tools imports only `logging`, so it runs fine outside
+Blender. What `core/pz.py` adds is the marshalling the Blender exporter normally
+does out of bmesh. That's deliberate for fidelity as much as for dependencies —
+a Blender round trip pushes geometry through bmesh, reordering vertices and
+recomputing normals and tangents, whereas this preserves the source arrays.
+
+**Vertex counts grow on the PZ path** (about 20% on an Aardvark) and that is
+correct: chunking splits vertices at chunk boundaries, exactly as the Blender
+exporter does. What must not move is the per-mesh triangle count and the bounding
+box, and both are asserted.
 
 ## Why the conversion is not just a version bump
 
@@ -93,6 +116,8 @@ Or from the command line, on a file or a whole folder tree:
     python convert.py inspect <file-or-folder>
     python convert.py run     <file-or-folder> -o <output folder>
 
+The source game is detected per file, so a folder may mix JWE2 and PZ models.
+
 `inspect` is read-only and reports what would change — version, model count,
 how many bones still hold 255, how many collision volumes are wrong:
 
@@ -104,8 +129,17 @@ how many bones still hold 255, how many collision volumes are wrong:
 
 ## Status
 
-The conversion is **game-verified** for the Indominus Rex Paddock buildings:
-they render upright and place correctly in JWE3. That is the whole of the
-evidence — it has not been exercised over a broad range of JWE2 models, and
-rigged or animated meshes in particular are untested. Convert, then look at the
-result in game before shipping it.
+**JWE2 path — game-verified** for the Indominus Rex Paddock buildings: they
+render upright and place correctly in JWE3. That is the whole of the evidence; it
+has not been exercised over a broad range of JWE2 models.
+
+**Planet Zoo path — data-verified only, NOT yet game-verified.** On the PZ
+Aardvark (15 meshes, 143 bones) the output re-reads as v55 `ChunkedMesh` with all
+15 per-mesh triangle counts identical and the bounding box unmoved to 4 decimal
+places. That proves the geometry survived the rebuild; it does not prove the game
+renders it. Nothing has been loaded in JWE3 yet.
+
+Animations are out of scope — PZ manis is v260 against JWE3's 262/282, and the
+intended use is scenery with animation re-applied on the JWE3 side.
+
+Convert, then look at the result in game before shipping it.
