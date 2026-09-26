@@ -1,4 +1,5 @@
-"""Convert JWE2 (v52) MS2 models into native JWE3 (v55) ones.
+"""Convert JWE2 MS2 models (v52) into JWE3 ones (v55 as cobra-tools counts it -
+the game's own OVLs hold 54; see core/convert.py for why the two differ).
 
     python convert.py inspect <file-or-folder>
     python convert.py run     <file-or-folder> -o <output folder>

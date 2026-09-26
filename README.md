@@ -1,11 +1,32 @@
 # Osteoblast
 
-Converts a JWE2 (MS2 **v52**) model into a native JWE3 (**v55**) one.
+Converts a JWE2 model (MS2 **v52**) into a JWE3 one (**v55**, as cobra-tools
+counts it — see below, because that is not the number the game ships).
 
 An *osteoblast* is the cell that lays down new bone on an existing scaffold.
 This lays down a JWE3 skeleton on JWE2 geometry.
 
-## Why this is not a header bump
+## About that version number
+
+JWE3's own OVLs store **54** in the ms2 root — and so does Planet Coaster 2, so
+cobra-tools cannot tell the two apart from a loose file. It resolves the clash by
+rewriting the version on read: `modules/formats/MS2.py` `get_version()` forces 54
+to 55 whenever the OVL's game is JWE3, logging
+
+    WARNING | Bumping ms2 version 54 to 55 to avoid version clash
+
+and 55 is the only value that makes `is_jwe3()` fire. So for a standalone `.ms2`
+— which is all this tool ever handles — **55 is the correct target**, and writing
+the game's own 54 would be read back as Planet Coaster 2.
+
+Nothing un-bumps on the way in: `Ms2Loader.create()` takes the version straight
+from the loose file, so a mod OVL packed from this tool's output carries 55 where
+vanilla carries 54. That difference is **game-verified as harmless** — the
+Indominus Rex Paddock buildings ship with 55 in all four ms2 files and render and
+place correctly. Measured 2026-09-25: vanilla `GST_PhotoPoint` and
+`OPS_RangerPost` report 54, the installed Indominus paddock reports 55.
+
+## Why the conversion is not just a version bump
 
 JWE3 changed three things inside the model, so the geometry is decoded, every
 version-dependent field is rebuilt, and all four mesh buffers are regenerated:
@@ -14,7 +35,7 @@ version-dependent field is rebuilt, and all four mesh buffers are regenerated:
 * the **vertex flag bit positions**;
 * the **TriChunk bounds and index metadata**.
 
-Writing a v55 header over v52 buffers produces a file that validates as an
+Writing a JWE3 header over v52 buffers produces a file that validates as an
 archive and renders no custom geometry in game.
 
 ## The two failures that are silent
@@ -42,7 +63,7 @@ file back and getting a valid model proves nothing about the sentinel. Every
 conversion is therefore re-read from disk and the file on disk is *asserted*
 against:
 
-* version is v55;
+* version is 55 (cobra's JWE3 marker);
 * model, buffer and mesh counts are unchanged;
 * per-mesh vertex and triangle counts are unchanged;
 * no bone anywhere still holds 255;
@@ -79,7 +100,7 @@ how many bones still hold 255, how many collision volumes are wrong:
     bldg_i_rex_paddock_concept_.ms2             52   1       7         0   <- convertible
     bldg_i_rex_paddock_concept_navigation_.ms2  52   1       1         1   <- convertible
 
-`run` converts and verifies. Files already at v55 are skipped, not rewritten.
+`run` converts and verifies. Files already at 55 are skipped, not rewritten.
 
 ## Status
 

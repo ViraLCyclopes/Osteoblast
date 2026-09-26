@@ -1,9 +1,24 @@
-"""Convert a JWE2 (v52) MS2 into a native JWE3 (v55) one.
+"""Convert a JWE2 MS2 (v52) into a JWE3 one (v55 as cobra-tools counts it).
 
-v52 -> v55 is not a header bump.  JWE3 changed the bone-parent field width,
-the vertex flag bit positions and the TriChunk bounds/index metadata, so the
-geometry is decoded, every version-dependent field is rebuilt, and the writer
-regenerates all four mesh buffers.
+Mind the version numbering, because 55 is not what the game ships.  JWE3's own
+OVLs store **54** in the ms2 root, and so does Planet Coaster 2 - so cobra
+cannot tell the two apart from a loose file.  `modules/formats/MS2.py`
+`get_version()` therefore rewrites 54 to 55 whenever the OVL's game is JWE3
+("Bumping ms2 version 54 to 55 to avoid version clash"), and 55 is the only
+value that makes `is_jwe3()` fire.  So for a standalone .ms2 - which is all
+this tool ever handles - 55 is correct and 54 would be read back as Planet
+Coaster 2.
+
+Nothing un-bumps on the way in: `Ms2Loader.create()` takes the version from the
+loose file, so a mod OVL packed from our output carries 55 where vanilla
+carries 54.  **Game-verified** that JWE3 accepts this: the Indominus Rex
+Paddock buildings ship with 55 in all four ms2 files and render and place
+correctly.
+
+The conversion is not a version bump either.  JWE3 changed the bone-parent
+field width, the vertex flag bit positions and the TriChunk bounds/index
+metadata, so the geometry is decoded, every version-dependent field is rebuilt,
+and the writer regenerates all four mesh buffers.
 
 Two of those rebuilds were learned the hard way and both fail SILENTLY - the
 file round-trips through cobra-tools looking perfect and is wrong in game:
@@ -33,6 +48,9 @@ JWE2_NO_PARENT = 0xFF
 JWE3_NO_PARENT = 0xFFFF
 
 SOURCE_VERSION = 52
+# cobra-tools' number for JWE3, not the game's: JWE3 OVLs hold 54, which clashes
+# with Planet Coaster 2, so cobra bumps it to 55 on read.  See the module
+# docstring - for a loose .ms2, 55 is the value that identifies as JWE3.
 TARGET_VERSION = 55
 TARGET_GAME = "Jurassic World Evolution 3"
 
@@ -97,7 +115,7 @@ def convert(source: str, destination: str, cobra_dir: str | None = None,
 
     model = Ms2File()
     # Editable loading decodes vertices, chunks and indices.  A raw read/save
-    # would retain JWE2 buffer bytes behind a v55 header, which validates as an
+    # would retain JWE2 buffer bytes behind a JWE3 header, which validates as an
     # archive but renders no custom geometry in JWE3.
     model.load(source, read_bytes=True, read_editable=True)
     if model.context.version != SOURCE_VERSION:
