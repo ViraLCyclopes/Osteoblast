@@ -311,7 +311,56 @@ samples in total. It now measures the samples handed to the *encoder*, which is
 the part that is ours; the angular-error gate compares `|dot|` and is sign-blind
 by construction.
 
+### The scale mask is keyed differently, and that was found the hard way
+
+Rotation and translation masks carry what the ACL blob STORES. **Scale carries
+what the ManiInfo's `scl_channel_to_bone` DECLARES**, even where ACL then strips
+every one of them. Measured 1137/1137 across Acrocanthosaurus, Baryonyx,
+Dimetrodon, Spinosaurus, Deinosuchus and the SarcoViral mod, with zero
+exceptions, and rotation is the control: it disagrees with the declared set on
+1133 of those and follows the blob every time.
+
+Nothing on a scale-free rig can tell the two rules apart, which is why the first
+1042 clips measured said nothing about it - Acro and friends have
+`has_scale == False` everywhere. **Deinosuchus is the only rig here that carries
+scale**, and the first version of this writer derived all three masks from the
+blob, so it would have written an empty scale mask on any rig that has one.
+
+Two consequences worth carrying:
+
+- `bonemask.build_record` does not merely omit the translation mask that sits
+  before it - on a scale rig it **CLEARS the scale mask**, because it zero-fills
+  from the rotation mask to the count pair and 0x58 is in the way. Splicing its
+  0x48 bytes over a Deinosuchus container silently disables every scaled bone.
+  Use `acl_writer.container_masks` / `bonemask.build_container`.
+- This is the AUTHORING convention, verified. Whether the runtime honours the
+  scale mask is **untested**: Deinosuchus does not scale bones in game because
+  its prefab does not enable `BoneScaling`, so the engine never reads the field
+  on the one rig that populates it.
+
+### Where the code lives
+
+The writer is **in cobra-tools**, not Osteoblast:
+`source/formats/manis/acl_writer.py` holds the block geometry, the container, the
+buffer assembly and the gates, and takes raw samples - it does not care whether
+they came from PZ's segmented quantiser, from `acl.decode_file`, or from Blender.
+That matters for `plugin/export_manis.py`, which can only write dtype 0 today and
+whose gap `bonemask.sync_file` already documents, and for any future Cobra game.
+
+`Osteoblast/core/acl.py` is only the Planet Zoo half: the 260/276 version check,
+clip selection, renaming, and `drop_floats`.
+
 ### Next
+
+- **A build is INSTALLED and waiting for a game test** (2026-09-26). VLAardvark
+  ships `restloop01` ACL-compressed; `VLAardvark.ovs.anim_l0` (9,514 B) and
+  `_l1` (7,532 B) sit beside the Scenery OVL in the live install, and the gates
+  pass against the bundle extracted back out of it. Rebuild the game-verified
+  version with `python build_aardvark.py --install` (no `--acl`).
+  `_install_backup_20260926_174704/` is the previous install.
+  Deliberately **not** `--drop-floats`: the game-verified dtype-0 build keeps all
+  10 scalar channels, so the codec is the only variable, and the scalar blob
+  (`compressed_floats`) gets exercised rather than skipped.
 
 - **Test it in game.** Point VLAardvark's `build_aardvark.py` at
   `core/acl.transcode` instead of `core/anim.transcode` and deploy. Everything
