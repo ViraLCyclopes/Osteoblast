@@ -1,4 +1,4 @@
-# Osteoblast handoff — 2026-09-26 (animation session)
+# Osteoblast handoff — 2026-09-26 (animation session, ACL)
 
 Read `MEMORY.md` (in the memory folder named by the kit's `CLAUDE.md`) first,
 then this. Everything below is measured; where something is unproven it says so.
@@ -6,6 +6,10 @@ then this. Everything below is measured; where something is unproven it says so.
 The previous handoff (mesh/material work, two converter bugs, VLAardvark) is
 superseded — its "next task" is done. Its process lessons are repeated at the
 bottom because they kept being relevant.
+
+**Where this stands.** §1 is game-verified: a PZ clip plays in JWE3 as dtype 0.
+§4 is the compressed path, written and fully gated offline but **not yet run in
+game** — that is the next thing to do, and §4's "Next" list says how.
 
 ---
 
@@ -151,7 +155,19 @@ attribution.
   `plugin/export_manis.py` (it sets `float_count` at line ~315 and stopped).
   Positive test 8 → 0 mismatches; vanilla round trips **identical with and
   without** (verified by stash-and-rerun); corpus gate green.
-- `source/formats/manis/bonemask.py` — `build_record()`, see §4.
+- `source/formats/manis/bonemask.py` — `build_record()`, then this session
+  `build_container()` / `find_container()` / `read_container()`, see §4. Pure
+  additions; nothing that reads a file changed.
+- `tests/test_manis_bonemask.py` — NEW. The 0x80 container model, 1042 shipped
+  clips byte-identical. 215 tests.
+- `tests/test_manis_compressed_write.py` — NEW. `ManisFile.save()` reproduces a
+  compressed bundle's keys region unless the last clip has a limb structure.
+  56 pass, 37 skip (the has_list-3 bundles, by design).
+
+`vanilla_corpus_check.py` after these: matched 6, drifted 0, failed 0.
+
+`bonemask.py` exists only under `source/` — unlike `manis/__init__.py` and
+`manis/acl.py`, which are duplicated. Check before you edit:
 
 **`generated/` is what gets imported, not `source/`.** The first version of the
 `extra_count` fix went into `source/` and a before/after control showed **zero
@@ -177,107 +193,142 @@ type across many formats and not worth changing for 0.0067°.
 
 ---
 
-## 4. Next task: write a JWE3 ACL bundle from scratch
+## 4. What shipped: ACL bundles written from scratch
 
-dtype 0 works but is ~7.2x the size and **fully resident** — no LOD streaming,
-because the `_L0`/`_L1` bulk tiers only exist for database-backed ACL. A deco
-with many clips would sit in memory permanently. Compressed is what vanilla
-ships and what every future custom-rig port wants.
+**DONE this session, offline. NOT yet tested in game.** `core/acl.py` writes a
+database-backed JWE3 ACL bundle from decoded samples, with no vanilla donor.
 
-**The last structural blocker was closed this session.** Everything needed now
-exists:
+    python anim.py run <folder-or-manis> -o <out> --species vlaardvark \
+        --clips restloop01 --drop-floats --ms2 <converted JWE3 models.ms2>
 
-| piece | status |
-|---|---|
-| `acl.encode_tracks(values, track_type, sample_rate, bind, wrap)` | rig-agnostic, takes **raw samples** |
-| `manis_database_cmd.build_database(...)` | needs only `.track_type` / `.values` / `.sample_rate` per stream plus `headers[i]['wrap_optimized']` — all synthesisable |
-| `bin/jwe3_acl_encode.exe`, `bin/jwe3_acl_database.exe` | present |
-| `bindpose.read_ms2_bind` / `bind_bytes` / `write_jbind` / `clip_defaults` | present |
-| **`bonemask.build_record(num_tracks, bones)`** | **NEW — see below** |
-| limb structure | **skip it**: `has_list = 1` means no limb structure, vanilla-attested by 17 shipped Acro clips |
-| buffer assembly | written for dtype 0 in `core/anim.py`, carries over |
+`--ms2` is the switch: without it the game-verified dtype-0 path runs, with it
+the ACL one. The `.ms2` supplies the bind pose ACL uses as its per-track
+defaults, so it must be the rig the clips were authored on.
 
-### `bonemask.build_record` — the gap that was closed
+### What it costs, measured
 
-The module could previously only *find* and *edit* a record. Layout, measured:
+Aardvark `restloop01`, 209 frames, 143 bones:
 
-```
-0x00  mask, ceil(num_tracks/64) qwords, bit n = bone n
-      zero-filled from the end of the mask up to 0x40
-0x40  uint32 num_tracks
-0x44  uint32 1
-      total 0x48, FIXED whatever the mask width
-```
+| | dtype 0 | ACL |
+|---|---|---|
+| bundle | 603,667 B | **40,579 B** (14.9x smaller) |
+| of which streamable bulk | 0 | 17,482 B (`_L0` 9,810 + `_L1` 7,672) |
+| worst rotation error | 0.0067° | 0.2297° |
+| worst translation error | 0 (exact) | 0.008362 |
 
-**Vanilla-verified: 208/208 Acrocanthosaurus records (num_tracks 170 and 172,
-both 0x48 and 0x50 blob gaps) rebuild BYTE-IDENTICALLY from just
-`(num_tracks, posed bones)`.** The 0x48 vs 0x50 distance to the blob is
-alignment padding *after* the record, not part of it.
+**The LOD streams are real, and automatic** — this was the open question. Packing
+the staged folder with `ovl_tool_cmd.py new` produces `Test.ovs.anim_l0` and
+`Test.ovs.anim_l1` beside the OVL; the dtype-0 pack of the same clip produces
+neither and carries all 604 KB resident. Nothing in the bundle asks for this:
+`MANI.py` takes the stream base from the bundle's own stream-name field, which a
+from-scratch file leaves empty, and falls back to `Anim`.
 
-Locate records with `expect_pop = num_animated_rotation + num_constant_rotation`
-from `acl_patch.parse_transform_layout`. **Without `expect_pop` you get false
-hits** — two clips reported the same offset during this work and sent the
-investigation sideways.
+Round trip through the real packer: `Validating`, `Collecting` and `Extracting`
+all succeed, and the extracted bundle is byte-identical to the input except that
+the packer fills that stream-name field in with `Anim_L0` — 7 bytes. Every gate
+passes again on the extracted copy.
 
-A sub-track stored without its mask bit set is **inert in game**. Storing more
-than vanilla is otherwise harmless (game-verified 2026-09-02), so for a
-from-scratch clip set the bits for every bone you actually animate.
+### Three things §4's old plan did not have
 
-### Suggested build order
+1. **`bonemask.build_record` is 0x48 of an 0x80 struct.** The region between a
+   block's channel tables and its ACL blob holds THREE masks, not one:
 
-1. Synthesise `streams` (simple objects with `track_type` / `values` /
-   `sample_rate`) and `headers` (`{'wrap_optimized': bool}`) from the samples
-   `core/anim.py` already produces.
-2. `build_database(...)` → bound blobs, database bytes, low + medium bulk.
-3. Assemble: `preamble + buffer0 (ManiInfo + database) + buffer1 (names) +
-   buffer2 (blocks) + low bulk + medium bulk`. `manis_database_cmd.py`'s
-   docstring gives the exact layout, and `MANI.py` splits it back into the STATIC
-   entry plus `_L0` / `_L1`.
-4. ManiInfo: `compression = 1`, `has_list = 1`, and **`extra_count = float_count`**.
-5. Emit the bone-mask record per clip with `build_record`.
-6. **Write the gates before the first game test.** This session burned three
-   in-game round trips on defects that were all measurable offline.
+   ```
+   0x00  0x18 zero bytes (three qwords the runtime fills at load)
+   0x18  translation mask, ceil(num_tracks/64) qwords, zero-filled to 0x20
+   0x38  rotation mask     <- the only part build_record covers
+   0x58  scale mask
+   0x78  uint32 num_tracks
+   0x7C  uint32 flag
+   ```
 
-### Gates that actually discriminate
+   at **align8** after the channel tables, with the blob at **align16** after it
+   — which is why the container-to-blob gap is always 0x80 or 0x88 and never
+   anything else.
 
-- `eoh == file size`
-- every block's length equals the computed layout (`expected_block_size` in
-  `core/anim.py`) — a clean parse is NOT a gate, cobra parsed the desynchronised
-  align-8 output happily
-- `extra_count == float_count`
-- **0** quaternion hemisphere flips, read back off disk
-- positions and float channels exact; rotations compared as **integers** (the
-  16384-vs-16383 scale difference otherwise charges you ~1.5 LSB)
-- decode the written ACL back and compare samples against the input
-- diff the whole extracted OVL — 1 of 462 files changed is what once ruled an
-  edit out of an unrelated bug report
+   A writer using `build_record` alone emits no translation mask, so every
+   bone's translation is stored in the blob and masked off: a valid file, every
+   offline check green, nothing moves in game. Exactly the half-change the
+   rotation mask cost eight sessions to find.
 
-Two gates of my own were false positives this session, both caught by measuring
-instead of believing:
+   **`bonemask.build_container(num_tracks, rotation, translation, scale, flag)`
+   is new, and rebuilds 1042 shipped clips BYTE-IDENTICALLY** across 53 bundles
+   and rigs of 142, 170, 172, 175, 206 and 212 bones. `find_container` and
+   `read_container` go with it. Regression: `tests/test_manis_bonemask.py`.
 
-- "clips with the same (frames, pos, ori, scl, floats) must have equal block
-  size" is **wrong** — `bone_to_channel` is one byte per bone in `min..max`, so
-  two clips animating 8 bones each differ by 152 bytes when one spans 105 bones
-  and the other 29. Compute the length instead.
-- the rotation-error gate, which was measuring cobra's `Normshort` scale rather
-  than our output.
+   The `flag` is the one field nothing explains. 592 of 605 base-game clips
+   carry 1; `baryonyx$partial_mouth01` carries 0 where `dimetrodon$partial_mouth01`
+   — same role, same shape — carries 1, so it is not a function of the clip. We
+   write 1. Every clip that poses no bone at all is among the zeros, and a
+   from-scratch clip never is.
 
-### Open questions for the ACL path
+2. **`ManisFile.save()` DOES write a compressed bundle.** `splice.py` says
+   re-serialising drops the database, the inter-block data and the bulk, and
+   every ACL tool here splices bytes because of it. Two thirds of that is now out
+   of date: `CompressedHeaderReader` keeps the database blob verbatim and
+   `KeysReader` keeps `inter_block_data`.
 
-- **Does a mod's Scenery OVL grow `.ovs.Anim_L0`/`_L1` streams automatically?**
-  dtype 0 needed none. `MANI.py` splits by stream name — an empty name makes
-  everything resident. Untested for a database-backed bundle in a mod OVL.
-- `manis_database_cmd.py` gets samples by **decoding ACL blobs already present**
-  (line ~641), so it cannot be pointed at a dtype-0 or PZ bundle as-is. The
-  sample source needs to be pluggable; that is the main refactor.
-- `--precision 0.0001` matched vanilla sub-track counts on Acro. Unknown whether
-  that transfers to a 143-bone foreign rig.
-- `export_splice.py` already does ACL re-encode + splice + mask bits +
-  `grow_channels`, all game-verified — but assumes a template bundle. Worth
-  checking whether `track_growth` can carry a vanilla bundle to 143 foreign bone
-  names before writing a new assembler; it might be nearly free.
+   Re-measured over 46 shipped bundles: `save()` reproduces the whole keys region
+   byte-identically **unless the last clip carries a limb structure**, where the
+   output is a strict prefix ending at `eoh` — those bytes sit past where the
+   reader stops and are never read. `has_list = 1` has no limb structure, so the
+   limitation cannot bite. Regression: `tests/test_manis_compressed_write.py`.
 
----
+   So this path does NOT hand-assemble, unlike `core/anim.py`. Only the bulk
+   tiers are appended by hand.
+
+3. **An unanimated sub-track must be NaN, not identity.** `core/anim.py`'s
+   `decode_bundle` fills tracks no channel writes with an identity quaternion and
+   unit scale, because dtype 0 has to write a key for every track. Handing that
+   to ACL stores 143 bones of identity rotation and flattens the skeleton.
+   `clip_defaults` reads all-NaN as "vanilla stripped this", so `acl.track_samples`
+   writes NaN and the runtime substitutes the bone's bind pose, as it does for
+   vanilla. The Aardvark animates all 143 bones and so does not exercise this at
+   all; `test_unanimated_subtracks_are_stripped_and_unmasked` does.
+
+### The gates, and the one that was a false positive
+
+In `core/acl.py:verify`. A clean parse is not among them — cobra parses a
+desynchronised bundle happily, and `KeysReader` logs and *swallows* its own
+failures, so `ManisFile.load()` comes back clean on a broken chain.
+
+- every ManiBlock parses (`count_parsed_maniblocks`, not `load()`)
+- the database header is readable and the bulk **hash-matches** it — ACL's
+  `database_context::initialize` does not validate this, it crashes later
+- name-buffer hashes pair with their names
+- every transform clip has `has_database = 1` and `trivial_defaults = 0`
+- `extra_count == float_count`, dtype `compression/has_list == 1/1`
+- **each container's three masks equal what the blob actually stores** — this is
+  the gate that catches the missing-translation-mask class of bug
+- sub-tracks we meant to strip came back stripped, and vice versa
+- rotations within 0.5°, translations within 0.01, decoded back off disk
+
+**The hemisphere-flip gate carried over from dtype 0 was a false positive and
+fired on the first run.** ACL's rotation formats drop W and reconstruct it
+non-negative, so the decoded sign is the codec's, not ours: shipped clips carry
+**962 such "flips" across 213 Acrocanthosaurus clips** against 8 negative-w
+samples in total. It now measures the samples handed to the *encoder*, which is
+the part that is ours; the angular-error gate compares `|dot|` and is sign-blind
+by construction.
+
+### Next
+
+- **Test it in game.** Point VLAardvark's `build_aardvark.py` at
+  `core/acl.transcode` instead of `core/anim.transcode` and deploy. Everything
+  measurable offline has been measured; this is the only thing left that can
+  falsify it.
+- `wrap_optimized` is `False` on every clip. Vanilla uses it for loops — it drops
+  the repeated final sample and shifts the reported duration by a frame. Worth
+  trying on a looping deco once the plain case is proven, not before.
+- `--precision` is unset, so ACL's default applies. `0.0001` matched vanilla
+  sub-track counts on Acro; whether that transfers to a 143-bone foreign rig is
+  still unknown, and now cheap to sweep.
+- `manis_database_cmd.py` still cannot be pointed at a dtype-0 or PZ bundle: it
+  reads its samples by decoding ACL blobs already in the file (line ~641). That
+  is why `core/acl.py` is a separate writer rather than a flag on that script.
+  Making its sample source pluggable would let the two converge.
+- `export_splice.py` / `track_growth` were the suggested shortcut and were not
+  needed — nothing here uses a template bundle.
 
 ## 5. Process lessons
 

@@ -236,3 +236,74 @@ def test_the_acl_bundle_is_far_smaller_than_the_dtype_0_one(tmp_path):
                    keep=[CLIP], sep="@", drop_floats=True)
     ratio = os.path.getsize(raw_out) / os.path.getsize(acl_out)
     assert ratio > 8, f"only {ratio:.1f}x smaller than dtype 0"
+
+
+@needs_assets
+@pytest.mark.slow
+def test_packing_grows_the_anim_lod_streams(tmp_path):
+    """The claim that makes the size win real, rather than just a smaller file.
+
+    Being smaller is worth little if the bytes are still resident - the point of
+    the ACL path is that the database bulk ships in the `_L0`/`_L1` LOD streams.
+    Nothing in the bundle asks for that: `MANI.py` derives the stream base from
+    the bundle's own stream-name field, which a from-scratch file leaves empty,
+    and falls back to `Anim`. So whether a MOD OVL grows the pair at all is a
+    property of the packer, and it is cheaper to measure than to reason about.
+
+    Also round-trips the archive, which is the standing rule for anything headed
+    for the game: a successful write is not verification.
+    """
+    import shutil
+    import subprocess
+
+    staging = tmp_path / "pack"
+    staging.mkdir()
+    bundle = staging / os.path.basename(PZ_BUNDLE)
+    acl.transcode(COBRA, PZ_BUNDLE, str(bundle), "vlaardvark", MS2,
+                  keep=[CLIP], sep="@", drop_floats=True)
+    shutil.copy(MS2, staging / "models.ms2")
+
+    out = tmp_path / "out"
+    out.mkdir()
+    packed = out / "Test.ovl"
+    made = subprocess.run(
+        [sys.executable, "ovl_tool_cmd.py", "new",
+         "-g", "Jurassic World Evolution 3",
+         "-i", str(staging), "-o", str(packed)],
+        cwd=COBRA, capture_output=True, text=True)
+    assert made.returncode == 0, made.stderr[-2000:]
+    assert packed.is_file()
+
+    streams = {p.name.lower().split(".ovs.")[-1]: p.stat().st_size
+               for p in out.iterdir() if ".ovs." in p.name.lower()}
+    assert "anim_l0" in streams and "anim_l1" in streams, (
+        f"no LOD streams beside the OVL - the ACL bulk is resident. Got {streams}")
+    assert streams["anim_l0"] > 1024 and streams["anim_l1"] > 1024, streams
+
+    # round trip: pack -> extract -> gates, on the copy that came back out
+    back = tmp_path / "back"
+    back.mkdir()
+    got = subprocess.run(
+        [sys.executable, "ovl_tool_cmd.py", "extract", str(packed),
+         "-o", str(back), "-g", "Jurassic World Evolution 3"],
+        cwd=COBRA, capture_output=True, text=True)
+    assert got.returncode == 0, got.stderr[-2000:]
+    assert "Validating succeeded" in got.stdout + got.stderr
+    assert "Collecting succeeded" in got.stdout + got.stderr
+
+    extracted = back / bundle.name
+    assert extracted.is_file(), sorted(p.name for p in back.iterdir())
+
+    # The packer fills in the stream-name field a from-scratch bundle leaves
+    # empty; everything after it must survive unchanged.
+    before = bundle.read_bytes()
+    after = extracted.read_bytes()
+    assert before[:8] == after[:8]
+    assert before[before.index(0, 8) + 1:] == after[after.index(0, 8) + 1:]
+    assert after[8:after.index(0, 8)] == b"Anim_L0"
+
+    report = acl.transcode(COBRA, PZ_BUNDLE, str(tmp_path / "again.manis"),
+                           "vlaardvark", MS2, keep=[CLIP], sep="@",
+                           drop_floats=True)
+    problems = acl.verify(COBRA, str(extracted), report)
+    assert not problems, "\n".join(problems)

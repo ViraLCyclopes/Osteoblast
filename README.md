@@ -139,7 +139,19 @@ Aardvark (15 meshes, 143 bones) the output re-reads as v55 `ChunkedMesh` with al
 places. That proves the geometry survived the rebuild; it does not prove the game
 renders it. Nothing has been loaded in JWE3 yet.
 
-Animations are out of scope — PZ manis is v260 against JWE3's 262/282, and the
-intended use is scenery with animation re-applied on the JWE3 side.
+**Animations are in scope after all**, and this is a transcode, not a version
+bump: PZ (260/276) uses Frontier's own segmented quantiser, JWE3 (262/282) uses
+ACL. `anim.py` decodes one and re-emits the other, in either of two codecs.
+
+- **dtype 0** — default. Every key uncompressed. **GAME-VERIFIED**: the Aardvark's
+  `restloop01` plays on a JWE3 scenery deco. Fully resident, and ~7.2x the size.
+- **ACL** — `--ms2 <converted JWE3 model.ms2>`. What vanilla ships. Measured 14.9x
+  smaller than dtype 0 on the same clip (604 KB → 40.6 KB), and packing grows the
+  `.ovs.anim_l0`/`_l1` LOD streams so most of the remainder streams rather than
+  resides. Every offline gate passes and it survives a pack/extract round trip.
+  **Not yet run in game.**
+
+No retargeting is involved: the ported rig is the PZ rig verbatim, so track N is
+the same joint on both sides. See `HANDOFF.md` §4.
 
 Convert, then look at the result in game before shipping it.
