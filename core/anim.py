@@ -347,6 +347,33 @@ def transcode(cobra_dir, src, dst, species, keep=None, sep=DECO_SEP,
     return decoded
 
 
+def channel_table_extent(mani_info):
+    """Bytes from a ManiBlock's start to the end of its channel tables, padded to 4.
+
+    Every ManiBlock opens with this prologue whatever its dtype - the schema
+    gates only the KEY data on `compression`, not the names or the channel maps.
+    So it sizes the uncompressed key arrays (`expected_block_size`) and it is
+    also where a COMPRESSED block's ACL container begins, at the next align8.
+
+    Shared rather than written twice because the `bone_to_channel` span is the
+    subtle part: one byte per bone in `min..max`, not one per channel, which is
+    what made an earlier equal-size gate report drift that was not there.
+    """
+    pos = int(mani_info.pos_bone_count)
+    ori = int(mani_info.ori_bone_count)
+    scl = int(mani_info.scl_bone_count)
+    flo = int(mani_info.float_count)
+
+    size = 4 * (pos + ori + scl + flo)          # channel names, uint index each
+    size += pos + ori + scl                     # channel_to_bone, one byte each
+    for low, high in ((mani_info.pos_bone_min, mani_info.pos_bone_max),
+                      (mani_info.ori_bone_min, mani_info.ori_bone_max),
+                      (mani_info.scl_bone_min, mani_info.scl_bone_max)):
+        if int(low) <= int(high):               # bone_to_channel, one per bone in span
+            size += int(high) - int(low) + 1
+    return size + _pad_to(size, 4)
+
+
 def expected_block_size(mani_info):
     """The exact byte length of one uncompressed ManiBlock.
 
@@ -363,14 +390,7 @@ def expected_block_size(mani_info):
     flo = int(mani_info.float_count)
     frames = int(mani_info.frame_count)
 
-    size = 4 * (pos + ori + scl + flo)          # channel names, uint index each
-    size += pos + ori + scl                     # channel_to_bone, one byte each
-    for low, high in ((mani_info.pos_bone_min, mani_info.pos_bone_max),
-                      (mani_info.ori_bone_min, mani_info.ori_bone_max),
-                      (mani_info.scl_bone_min, mani_info.scl_bone_max)):
-        if int(low) <= int(high):               # bone_to_channel, one per bone in span
-            size += int(high) - int(low) + 1
-    size += _pad_to(size, 4)
+    size = channel_table_extent(mani_info)
     size += frames * (pos * 3 * 4              # PosBones f32[3]
                       + ori * 4 * 2            # OriBones normshort[4]
                       + scl * 2 * 4            # ShrBones f32[2]

@@ -3,12 +3,22 @@
     python anim.py inspect <ovl-extract-folder-or-manis>
     python anim.py run     <folder-or-manis> -o <out> --species vlaardvark
     python anim.py run     <folder> -o <out> --species vlaardvark --clips idle01,walk
+    python anim.py run     <folder> -o <out> --species vlaardvark --ms2 models.ms2
 
 `inspect` is read-only: it reports the codec, the clip inventory and what the
 conversion would cost in bytes.  `run` converts and then re-reads every file it
 wrote, comparing the samples against the decode it started from - a clean parse
 is not evidence on its own, because cobra parses a desynchronised bundle
 happily.  See `core/anim.py` for why this does not go through `ManisFile.save()`.
+
+Two output codecs:
+
+* default, **dtype 0** (`core/anim.py`) - every key uncompressed.  GAME-VERIFIED,
+  and fully resident: no LOD streaming, because the `_L0`/`_L1` bulk tiers only
+  exist for database-backed ACL.
+* `--ms2`, **ACL** (`core/acl.py`) - what vanilla ships.  Measured 14.9x smaller
+  on the Aardvark's restloop01 (604 KB -> 40.6 KB), of which 17.5 KB is bulk that
+  can stream rather than reside.  Every offline gate passes; NOT yet game-tested.
 
 The source bundles come out of a PZ animal OVL:
 
@@ -25,6 +35,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from core import acl as core_acl  # noqa: E402
 from core import anim as core_anim  # noqa: E402
 from core import settings as core_settings  # noqa: E402
 
@@ -86,6 +97,7 @@ def cmd_run(args):
     cobra = args.cobra or cobra_dir()
     os.makedirs(args.out, exist_ok=True)
     keep = [s.strip() for s in args.clips.split(",")] if args.clips else None
+    compressed = bool(args.ms2)
 
     failures = 0
     for path in find_bundles(args.target):
@@ -93,9 +105,16 @@ def cmd_run(args):
         dst = os.path.join(args.out, name)
         print(f"{name}")
         try:
-            decoded = core_anim.transcode(
-                cobra, path, dst, args.species, keep=keep, sep=args.sep,
-                drop_floats=args.drop_floats, reporter=print)
+            if compressed:
+                report = core_acl.transcode(
+                    cobra, path, dst, args.species, args.ms2, keep=keep,
+                    sep=args.sep, drop_floats=args.drop_floats,
+                    precision=args.precision, medium=args.medium, low=args.low,
+                    reporter=print)
+            else:
+                report = core_anim.transcode(
+                    cobra, path, dst, args.species, keep=keep, sep=args.sep,
+                    drop_floats=args.drop_floats, reporter=print)
         except ValueError as error:
             if keep is not None and "are in" in str(error):
                 print(f"  skipped: {error}")
@@ -103,7 +122,10 @@ def cmd_run(args):
             print(f"  FAILED: {error}")
             failures += 1
             continue
-        problems = core_anim.verify(cobra, path, dst, decoded, reporter=print)
+        if compressed:
+            problems = core_acl.verify(cobra, dst, report, reporter=print)
+        else:
+            problems = core_anim.verify(cobra, path, dst, report, reporter=print)
         if problems:
             failures += 1
             for problem in problems:
@@ -142,6 +164,25 @@ def main():
                    help="drop scalar channels (IKEnabled/Footplant/BlendHeadLookOut). "
                         "They are constraint influences a scenery deco has no targets "
                         "for; the one shipped animated deco has float_count=0")
+    r.add_argument("--ms2",
+                   help="write ACL-COMPRESSED clips instead of dtype 0, using this "
+                        "model's bind pose as the ACL defaults (measured 14.9x "
+                        "smaller on the Aardvark's restloop01, and most of what is "
+                        "left is streamable bulk rather than resident). Pass the "
+                        "CONVERTED JWE3 .ms2 - the rig it names must be the rig the "
+                        "clips were authored on. Without it the dtype-0 path runs, "
+                        "which is the game-verified one")
+    r.add_argument("--precision", type=float,
+                   help="ACL error threshold in cm; looser values avoid the raw bit "
+                        "rate vanilla never uses. Only with --ms2")
+    r.add_argument("--medium", type=float,
+                   help="fraction of keyframes moved to the medium bulk tier (ACL "
+                        "default 0.35). The tiers are the game's LOD streams, so a "
+                        "clip whose keys are mostly streamed reconstructs badly at "
+                        "distance. Only with --ms2")
+    r.add_argument("--low", type=float,
+                   help="fraction moved to the lowest tier (ACL default 0.5); "
+                        "see --medium. Only with --ms2")
     r.set_defaults(func=cmd_run)
 
     args = ap.parse_args()
