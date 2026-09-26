@@ -45,7 +45,7 @@ def _writer(cobra_dir):
 
 def transcode(cobra_dir, src, dst, species, ms2, keep=None, sep=dtype0.DECO_SEP,
               drop_floats=False, precision=None, medium=None, low=None,
-              flag=1, reporter=None):
+              flag=1, database=True, reporter=None):
     """Write a database-backed JWE3 ACL bundle from a Planet Zoo one.
 
     `ms2` is the JWE3 model whose bind pose becomes the ACL defaults; for a port
@@ -95,11 +95,11 @@ def transcode(cobra_dir, src, dst, species, ms2, keep=None, sep=dtype0.DECO_SEP,
 
     return writer.write_bundle(manis, clips, str(ms2), str(dst),
                                precision=precision, medium=medium, low=low,
-                               flag=flag, reporter=say)
+                               flag=flag, database=database, reporter=say)
 
 
 def verify(cobra_dir, dst, report, reporter=None, max_rotation_deg=0.5,
-           max_translation=0.01):
+           max_translation=0.01, database=True):
     """Re-read the written bundle and prove it is what we meant to write.
 
     Thin pass-through to the writer's own gates, kept so a caller only has to
@@ -109,4 +109,5 @@ def verify(cobra_dir, dst, report, reporter=None, max_rotation_deg=0.5,
     _ManisFile, writer = _writer(cobra_dir)
     return writer.verify_bundle(str(dst), report, reporter=reporter,
                                 max_rotation_deg=max_rotation_deg,
-                                max_translation=max_translation)
+                                max_translation=max_translation,
+                                database=database)
