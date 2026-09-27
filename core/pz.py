@@ -301,6 +301,73 @@ def deshare_meshes(plan: dict) -> tuple[dict, list[int]]:
     return out, source_slots
 
 
+FUR_SHELL_SUFFIX = "_fur_shell"
+VANILLA_SHELL_LAYERS = 3
+
+
+def replicate_shells(plan: dict, layers: int = VANILLA_SHELL_LAYERS
+                     ) -> tuple[dict, list[tuple[int, int]]]:
+    """Layer every fur shell the way vanilla does.  Returns (plan, shell fields).
+
+    **A JWE3 fur shell is `layers` replicated meshes, not one.**  Measured
+    2026-09-26 on vanilla Pyroraptor_Female and Therizinosaurus_Female, reading
+    `shell_index` / `shell_count` off the `TriChunk`s - the only place those
+    fields exist (ms2.xml:632-633 declares them on TriChunk, NOT on ChunkedMesh,
+    so a mesh-level `getattr` reads a default and can never disagree):
+
+        _Fur, _Feathers, _Fur_Fin   shell_index 0   shell_count 0
+        _Fur_Shell x3               shell_index 0/1/2   shell_count 3
+
+    The three shell meshes hold the SAME geometry with the same chunk count; only
+    the index differs.  Both species' shell FGMs set
+    `pDinosaurFur_OverrideShellCount = -1` - "use the mesh's count" - so the layer
+    count is geometry, and the shader takes its displacement from
+    `shell_index / shell_count`.  One mesh at 0/1 renders a single layer flat
+    against the skin: fur with no volume.
+
+    PZ expresses the same thing differently - its fur mesh carries
+    `ModelFlag.num_shells = 5` and the geometry is stored ONCE - which is why
+    this is a conversion and not a copy.  We follow JWE3's 3, not PZ's 5.
+
+    `shell_count` is left OFF the returned mesh data on purpose: `_rechunk` reads
+    `data["shell_count"] > 1` to pick 8-triangle chunks over 60, and vanilla
+    shells measure 60-64 triangles per chunk, so feeding the layer count into
+    chunking would move us AWAY from vanilla.  The shell fields are metadata.
+
+    Run this AFTER `deshare_meshes`, which is what gives the shell its own slot.
+    """
+    names = [str(name) for name, _blend in plan["materials"]]
+    is_shell = [names[material_index].casefold().endswith(FUR_SHELL_SUFFIX)
+                for material_index, _slot in plan["objects"]]
+    expansion = [layers if shell else 1 for shell in is_shell]
+
+    new_objects: list[tuple[int, int]] = []
+    new_meshes: list[int] = []
+    shell_fields: list[tuple[int, int]] = []
+    for old_index, (material_index, slot) in enumerate(plan["objects"]):
+        for layer in range(expansion[old_index]):
+            new_objects.append((material_index, len(new_meshes)))
+            new_meshes.append(plan["meshes"][slot])
+            shell_fields.append((layer, layers) if is_shell[old_index] else (0, 0))
+
+    # A LOD is a contiguous RANGE of objects, so every range past a replicated
+    # shell shifts.  Recompute from a cursor over each LOD's own expansion.
+    new_lods = []
+    cursor = 0
+    for lod in plan["lods"]:
+        first, last = int(lod["first_object_index"]), int(lod["last_object_index"])
+        total = sum(expansion[first:last])
+        new_lods.append(dict(lod, first_object_index=cursor,
+                             last_object_index=cursor + total))
+        cursor += total
+
+    out = dict(plan)
+    out["objects"] = new_objects
+    out["meshes"] = new_meshes
+    out["lods"] = new_lods
+    return out, shell_fields
+
+
 def dedupe_materials(model_info) -> int:
     """Collapse materials that share a name into one entry, remapping objects.
 
@@ -510,37 +577,45 @@ def convert(source: str, destination: str, cobra_dir: str | None = None,
     # Gating this on `drop_materials` meant that a build which drops nothing got
     # no plan, no apply_filter and therefore no de-share.
     plans = {}
-    sources = {}
+    shells = {}
     deshared = 0
+    layered = 0
     for model_info in model.model_infos:
         plan = plan_filter(model_info, set(drop_materials or ()))
         for key in filtered:
             filtered[key] += plan[key]
         before = len(plan["meshes"])
-        plan, source_slots = deshare_meshes(plan)
+        plan, _source_slots = deshare_meshes(plan)
         deshared += len(plan["meshes"]) - before
+        # Order matters: de-share gives the shell its own slot, and only then can
+        # that slot be replicated into vanilla's three layers.
+        before = len(plan["meshes"])
+        plan, shell_fields = replicate_shells(plan)
+        layered += len(plan["meshes"]) - before
         plans[id(model_info)] = plan
-        sources[id(model_info)] = source_slots
+        shells[id(model_info)] = shell_fields
 
     captured = []
     owners = []
+    shell_per_slot: list[tuple[int, int]] = []
     for model_info in model.model_infos:
         plan = plans[id(model_info)]
-        source_slots = sources[id(model_info)]
         wrappers = list(model_info.model.meshes)
         # Capture each ORIGINAL mesh once, then hand out one dict per new slot.
-        # `plan["meshes"]` is post-de-share, so it may name the same original
-        # mesh several times; capturing per slot would read the same buffers
-        # repeatedly, and SHARING one dict would let `_rechunk` mutate another
-        # slot's geometry.
+        # `plan["meshes"]` is post-de-share and post-replication, so it may name
+        # the same original mesh several times; capturing per slot would read the
+        # same buffers repeatedly.  The memo key is that original mesh INDEX,
+        # which is exactly what "same geometry" means here.  Each slot still gets
+        # its own dict, so nothing downstream can mutate another slot's entry.
         once = {}
         for slot, original in enumerate(plan["meshes"]):
-            if source_slots[slot] not in once:
-                once[source_slots[slot]] = _capture(
+            if original not in once:
+                once[original] = _capture(
                     wrappers[original].mesh, model_info,
                     dynamic_id=api["DYNAMIC_ID"])
-            captured.append(dict(once[source_slots[slot]]))
+            captured.append(dict(once[original]))
             owners.append(model_info)
+        shell_per_slot.extend(shells[id(model_info)])
 
     for model_info in model.model_infos:
         apply_filter(model_info, plans[id(model_info)])
@@ -599,7 +674,8 @@ def convert(source: str, destination: str, cobra_dir: str | None = None,
             pass
 
     chunks = 0
-    for (wrapper, _), data in zip(pairs, captured):
+    for (wrapper, _), data, (shell_index, shell_count) in zip(
+            pairs, captured, shell_per_slot):
         tris_chunks, verts = _rechunk(data, api)
         chunks += len(tris_chunks)
         # reset_field re-instantiates the wrapper's mesh under the NEW context,
@@ -607,8 +683,12 @@ def convert(source: str, destination: str, cobra_dir: str | None = None,
         wrapper.reset_field("mesh")
         mesh = wrapper.mesh
         # The tris setter reads all of these; the exporter sets them the same way.
-        mesh.shell_count = data["shell_count"]
-        mesh.shell_index = 0
+        # These two come from `replicate_shells`, not from the PZ source: PZ says
+        # 1 on every mesh, vanilla JWE3 says 0 off a shell and 0/1/2-of-3 on one.
+        # The `tris` setter below copies them onto every tri_chunk, which is the
+        # only place the format declares them.
+        mesh.shell_count = shell_count
+        mesh.shell_index = shell_index
         mesh.mesh_format = api["MeshFormat"].SEPARATE
         mesh.material_effects = False
         mesh.pack_base = data["pack_base"]
@@ -648,6 +728,7 @@ def convert(source: str, destination: str, cobra_dir: str | None = None,
                    "colliders": colliders,
                    "model_name": renamed_model,
                    "deshared_meshes": deshared,
+                   "layered_shells": layered,
                    "source_vertices": sum(d["count"] for d in captured)})
     report.update(filtered)
     return report
