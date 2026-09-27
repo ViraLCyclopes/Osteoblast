@@ -254,18 +254,39 @@ matter for the JWE3 -> JWE3 rebuild path, where a source's values exist to carry
 Do not read "four bugs fixed" as "the crash is explained" - retesting the
 database form would abort again on the same bytes.
 
-### Which form to ship, and what is still open
+### Which form to ship: SELF-CONTAINED, and that is settled by measurement
 
-Self-contained is **game-verified** on the deco and is the better clip anyway:
-93,680 B against 603,667 for dtype 0, and 0.044° worst rotation error against the
-database form's 0.230, because nothing is demoted to a lossy LOD tier.
+Four controlled builds on VLAardvark:
 
-The database form on a scenery deco is **unresolved and unexplained**. The
-output is byte-identical before and after the four fixes, so retesting it as-is
-would abort again. Anyone picking this up needs a new hypothesis, not another
-launch. It is also not needed for scenery: self-contained works, and for a small
-number of clips it is smaller AND more accurate. The database form's real value
-is many clips, where the bulk streams instead of residing.
+| form | clips | stream name | result |
+|---|---|---|---|
+| self-contained | 1 | `''` | plays |
+| self-contained | 38 | `''` | plays |
+| database-backed | 1 | `''` | **0xFDEAD** |
+| database-backed | 38 | `'Anim_L0'` | **0xFDEAD**, byte-identical dump to the first |
+
+Two clip counts, two stream-name states — **database-backed is the only
+invariant**. Cause unknown: no Lua callstack, no assertion text, and 0xFDEAD is
+a deliberate abort, so the engine validated and refused rather than read garbage.
+
+It is NOT "scenery cannot play a database-backed clip" — `VLAnimatedDinosaurDecos`
+is a scenery mod playing vanilla DINOSAUR clips, which are database-backed; it
+ships no manis of its own, so the bulk lives in the dinosaur's OVL. The failing
+case is a mod hosting the database AND its `.ovs.anim_l0`/`_l1` bulk in its own
+Scenery OVL. Standing hypothesis: a deco driven by a plain `Animation` component
+never asks the streaming system for those archives, so ACL initialises against
+bulk that was never mounted. Confirming it needs a debugger, not another launch.
+
+**Cost of shipping self-contained**: 3.07 MB resident for 38 clips, against
+1.03 MB resident + 0.98 MB streamed for the vanilla layout. ~2 MB, for a deco.
+
+It is also worth knowing vanilla ships **0 self-contained clips out of 977** — so
+this is an unprecedented configuration that nonetheless works. It is a legal ACL
+mode, not a hack: `encode_tracks` without a database is exactly this.
+
+Things tested that did NOT fix the abort: naming the stream archive `Anim_L0`
+(all 57 shipped bundles carry one; a PZ-sourced bundle leaves it empty), and the
+four writer defects in the section above.
 
 ### How to build it
 
