@@ -99,10 +99,19 @@ asset package, not same OVL** - which is exactly why a non-dinosaur base must li
 Consequence: the fur FGMs point at `DinosaurFur`'s `shell.pshellmap` and
 `fin.pfinalphatexture`. Nothing is copied or shipped.
 
-PZ's own shell map (`djb2 4148520757`) and fin alpha (`3480982125`) were NOT found
-in `Aardvark_Female.ovl` (full extract, 51 entries), `AnimalCommon.ovl`, or PZ's
-`Content0/Main.ovl` (4739 entries) - PZ's shared fur package is elsewhere and was
-not located. It is not needed for this design.
+**DECIDED: reuse JWE3's shell map and fin alpha, not PZ's.** The fur FGMs point at
+`DinosaurFur`'s `shell.pshellmap` and `fin.pfinalphatexture`, exactly as
+Pyroraptor does. Nothing is copied or shipped, and the two textures cost us
+nothing.
+
+PZ's own equivalents (`djb2 4148520757` shell, `3480982125` fin) were not located
+- not in `Aardvark_Female.ovl`, `AnimalCommon.ovl`, or PZ's `Content0/Main.ovl`.
+That search is CLOSED BY DECISION, not left as a gap: the hashes are recorded
+here if a later port ever wants PZ's originals. Two probes into it produced
+apparatus artefacts rather than data (`OvlFile` defaults to game "Planet Coaster
+2" and fails its texture pass unless `game` is set; and an `ext`-based filter
+reported zero textures owned by an OVL that owns 195 files) - if you do resume
+it, fix the apparatus first.
 
 ### The addon's fur convention constrains material names
 
@@ -205,4 +214,4 @@ Offline, before any install:
 - Turning the Aardvark into a species (FDB rows, motiongraph, lifecycle).
 - The PZ colour-morph set, i.e. skin sets.
 - `_BaseLayered` and the swatch/variant/patterning stack.
-- Locating PZ's own shared shell map and fin alpha.
+- Locating PZ's own shared shell map and fin alpha - JWE3's are reused instead.
