@@ -254,56 +254,40 @@ matter for the JWE3 -> JWE3 rebuild path, where a source's values exist to carry
 Do not read "four bugs fixed" as "the crash is explained" - retesting the
 database form would abort again on the same bytes.
 
-### Pick the form by TARGET — the two are opposite
+### The form is chosen by ENTITY CLASS — and vanilla ships both
 
-| target | required | the other form |
+| class | form | evidence |
 |---|---|---|
-| **dinosaur** | database-backed, bulk in `.ovs.anim_l0`/`_l1` | self-contained **crashes on spawn** |
-| **a mod's OWN bundle on a scenery deco** | **self-contained**, bulk inline | database-backed **aborts 0xFDEAD** |
+| **dinosaur** | database-backed, bulk in `.ovs.anim_l0`/`_l1` | 977/977 vanilla clips; self-contained **crashes on spawn** (`manis_database_cmd.py`, controlled) |
+| **animated building / placeable** | **self-contained**, bulk inline | 12/12 vanilla clips across 4 bundles; database-backed **aborts 0xFDEAD** (4 controlled builds) |
 
-The dinosaur half is `manis_database_cmd.py`'s docstring, and it was properly
-controlled: "Re-encoding every clip with has_database = false crashes on spawn
-whether the original database is kept or removed, while the untouched bundle and
-a no-op re-inject both load." The deco half is the table below. Cause unknown in
-both directions — pick by target, do not reason from it.
+Vanilla's feeders and food items are the precedent for anything that is not a
+dinosaur. Measured on `FEE_Feeder`, `FEE_Feeder_Classic`, `Food_Fish_01`,
+`Food_Carnivore_01`, `Food_Herbivore_01`, `LAG_MarineFeeder`:
 
-So `write_bundle(database=True)` is right for a Blender/dinosaur target and is
-the path that reproduces `manis_database_cmd.py` byte for byte;
-`database=False` is right for a PZ deco port.
+    dtype (compression, has_list)  = (1, 1)   the uint 48
+    has_database                   = False    SELF-CONTAINED
+    compressed_database            = absent
+    stream-name field              = ''       EMPTY
+    .ovs.Anim_*                    = none     only Models_L0/L1
 
-### Which form to ship HERE: SELF-CONTAINED, settled by measurement
+**That is field-for-field what this mod ships.** A scenery deco with
+self-contained clips IS the vanilla pattern, and the 0xFDEAD is fully explained:
+it was the dinosaur pattern applied to a non-dinosaur, which vanilla never does.
 
-Four controlled builds on VLAardvark:
+So `write_bundle(database=True)` is for a dinosaur target — the Blender exporter,
+a species port — and `database=False` for anything placeable.
 
-| form | clips | stream name | result |
-|---|---|---|---|
-| self-contained | 1 | `''` | plays |
-| self-contained | 38 | `''` | plays |
-| database-backed | 1 | `''` | **0xFDEAD** |
-| database-backed | 38 | `'Anim_L0'` | **0xFDEAD**, byte-identical dump to the first |
+**A correction worth carrying.** An earlier version of this section called the
+self-contained build "unprecedented", on a census that found 0 of 977 vanilla
+clips self-contained, and two in-game crashes were spent chasing the
+database-backed form. **That census sampled `Dinosaurs/` only**; `Content0/Buildings/`
+holds the entire precedent and was never looked at. When a census says a
+configuration never ships, check the sample covers the class of thing being built.
 
-Two clip counts, two stream-name states — **database-backed is the only
-invariant**. Cause unknown: no Lua callstack, no assertion text, and 0xFDEAD is
-a deliberate abort, so the engine validated and refused rather than read garbage.
-
-It is NOT "scenery cannot play a database-backed clip" — `VLAnimatedDinosaurDecos`
-is a scenery mod playing vanilla DINOSAUR clips, which are database-backed; it
-ships no manis of its own, so the bulk lives in the dinosaur's OVL. The failing
-case is a mod hosting the database AND its `.ovs.anim_l0`/`_l1` bulk in its own
-Scenery OVL. Standing hypothesis: a deco driven by a plain `Animation` component
-never asks the streaming system for those archives, so ACL initialises against
-bulk that was never mounted. Confirming it needs a debugger, not another launch.
-
-**Cost of shipping self-contained**: 3.07 MB resident for 38 clips, against
-1.03 MB resident + 0.98 MB streamed for the vanilla layout. ~2 MB, for a deco.
-
-It is also worth knowing vanilla ships **0 self-contained clips out of 977** — so
-this is an unprecedented configuration that nonetheless works. It is a legal ACL
-mode, not a hack: `encode_tracks` without a database is exactly this.
-
-Things tested that did NOT fix the abort: naming the stream archive `Anim_L0`
-(all 57 shipped bundles carry one; a PZ-sourced bundle leaves it empty), and the
-four writer defects in the section above.
+Feeders differ from this deco harmlessly: `$` rather than `@` as separator, and
+they carry a `.motiongraph`. This deco follows JWE2's MiniExhibitPack instead —
+`@`, plain `Animation` component, no motiongraph — and that is game-verified.
 
 ### How to build it
 
