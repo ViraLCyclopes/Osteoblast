@@ -254,7 +254,24 @@ matter for the JWE3 -> JWE3 rebuild path, where a source's values exist to carry
 Do not read "four bugs fixed" as "the crash is explained" - retesting the
 database form would abort again on the same bytes.
 
-### Which form to ship: SELF-CONTAINED, and that is settled by measurement
+### Pick the form by TARGET — the two are opposite
+
+| target | required | the other form |
+|---|---|---|
+| **dinosaur** | database-backed, bulk in `.ovs.anim_l0`/`_l1` | self-contained **crashes on spawn** |
+| **a mod's OWN bundle on a scenery deco** | **self-contained**, bulk inline | database-backed **aborts 0xFDEAD** |
+
+The dinosaur half is `manis_database_cmd.py`'s docstring, and it was properly
+controlled: "Re-encoding every clip with has_database = false crashes on spawn
+whether the original database is kept or removed, while the untouched bundle and
+a no-op re-inject both load." The deco half is the table below. Cause unknown in
+both directions — pick by target, do not reason from it.
+
+So `write_bundle(database=True)` is right for a Blender/dinosaur target and is
+the path that reproduces `manis_database_cmd.py` byte for byte;
+`database=False` is right for a PZ deco port.
+
+### Which form to ship HERE: SELF-CONTAINED, settled by measurement
 
 Four controlled builds on VLAardvark:
 
