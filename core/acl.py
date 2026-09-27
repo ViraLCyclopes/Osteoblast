@@ -98,8 +98,8 @@ def transcode(cobra_dir, src, dst, species, ms2, keep=None, sep=dtype0.DECO_SEP,
                                flag=flag, database=database, reporter=say)
 
 
-def verify(cobra_dir, dst, report, reporter=None, max_rotation_deg=0.5,
-           max_translation=0.01, database=True):
+def verify(cobra_dir, dst, report, reporter=None, max_rotation_deg=None,
+           max_translation=None, database=True):
     """Re-read the written bundle and prove it is what we meant to write.
 
     Thin pass-through to the writer's own gates, kept so a caller only has to
