@@ -342,3 +342,33 @@ Offline, before any install:
 - The PZ colour-morph set, i.e. skin sets.
 - The `DinosaurMaterial*` component stack and its layer/variant/pattern resources (see risk 1 - added only if needed).
 - Locating PZ's own shared shell map and fin alpha - JWE3's are reused instead.
+
+## Deferred cleanups (from the whole-branch review, graded Minor)
+
+None of these blocks the in-game test; all were measured and judged not worth a
+fix pass. Carried here from the plan ledger so they outlive it.
+
+1. **`convert()` is no longer a no-op for a model with nothing to drop.** Planning
+   became unconditional (the de-share pass needs a plan), so `plan_filter` /
+   `apply_filter` now run for every model - reordering meshes into first-use order,
+   dropping any mesh no object references, and recomputing LOD ranges from a
+   cursor, where previously nothing was touched. Unreachable for the Aardvark,
+   which always has sharing, and the counts are printed. Expect it to surface on a
+   PZ model whose objects reference meshes out of ascending order, or that carries
+   an unreferenced mesh or an empty LOD.
+2. **An orphan roughness texture ships.** `aardvark_female` is staged twice:
+   `stage_material` pulls in `aardvark_female_fur.proughnesspackedtexture` and its
+   four PNGs, then `write_fur_fgm` overwrites that FGM with a template that has no
+   roughness slot. The `.tex` and PNGs stay in the OVL, referenced by nothing, and
+   `neutralise_roughness_blue` flattens a `_B.png` for no purpose.
+3. **`DINOSAURFUR_KEEP` does double duty** as `write_fur_fgm`'s default keep list
+   and as the packed-entry census's exclusion list, so passing a custom `keep`
+   would silently stop the census matching. Derive the exclusion from the keep
+   actually used.
+4. **The shell-FGM test reads a build artefact** rather than driving
+   `write_fur_fgm`, so it only has teeth after a build - and `recreate(GENERATED)`
+   wipes that directory each run. Feed it the extracted template into `tmp_path`
+   like its siblings.
+5. **Our fin carries ~5x vanilla's chunk count** (3552 vs 680 on LOD0; mean 6.5
+   triangles per chunk against vanilla's 31.8, which is near-uniform at max 32).
+   No evidence it is wrong - recorded as a measurement, not a defect.
