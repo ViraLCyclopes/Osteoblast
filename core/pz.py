@@ -264,6 +264,43 @@ def plan_filter(model_info, drop: set[str]) -> dict:
     }
 
 
+def deshare_meshes(plan: dict) -> tuple[dict, list[int]]:
+    """Give every object its OWN mesh slot.  Returns (new plan, source slots).
+
+    **JWE3 draws one material per mesh.**  Measured 2026-09-26: vanilla
+    Pyroraptor_Female is 20 meshes / 4 materials / 20 objects with ZERO meshes
+    carrying more than one material, while the PZ Aardvark is 15 / 5 / 17 -
+    meshes 1 and 4 each carry `Fur` AND `Fur_Shell`, and the two surplus objects
+    ARE that sharing.  Blender cannot express the shared form either: its
+    exporter reads `b_me.materials[0]` and never iterates slots, so the
+    duplicate is not a workaround for the addon, it is the only representable
+    shape.
+
+    The shell is the SAME surface re-rendered displaced, so both materials cover
+    the same faces - which is why this duplicates whole meshes rather than
+    splitting faces between them.
+
+    Every object gets its own slot unconditionally, so `len(meshes) ==
+    len(objects)` always holds afterwards and a model with no sharing comes back
+    in the same order.  `source_slots[i]` is the OLD mesh slot that new slot `i`
+    copies, which is what lets the caller re-index its captured geometry.
+
+    LODs are returned untouched: the object COUNT does not change, so
+    `first/last_object_index` stay valid.
+    """
+    new_meshes: list[int] = []
+    new_objects: list[tuple[int, int]] = []
+    source_slots: list[int] = []
+    for material_index, mesh_slot in plan["objects"]:
+        source_slots.append(mesh_slot)
+        new_objects.append((material_index, len(new_meshes)))
+        new_meshes.append(plan["meshes"][mesh_slot])
+    out = dict(plan)
+    out["objects"] = new_objects
+    out["meshes"] = new_meshes
+    return out, source_slots
+
+
 def dedupe_materials(model_info) -> int:
     """Collapse materials that share a name into one entry, remapping objects.
 
