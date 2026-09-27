@@ -505,29 +505,45 @@ def convert(source: str, destination: str, cobra_dir: str | None = None,
     # wrappers with empty ones, so anything read afterwards would be gone.
     filtered = {"dropped_materials": 0, "dropped_objects": 0,
                 "dropped_lods": 0, "dropped_meshes": 0}
+    # Plan UNCONDITIONALLY, even with nothing to drop: the de-share pass below
+    # works on the plan, and `apply_filter` is what writes the resized arrays.
+    # Gating this on `drop_materials` meant that a build which drops nothing got
+    # no plan, no apply_filter and therefore no de-share.
     plans = {}
-    if drop_materials:
-        for model_info in model.model_infos:
-            plan = plan_filter(model_info, set(drop_materials))
-            plans[id(model_info)] = plan
-            for key in filtered:
-                filtered[key] += plan[key]
+    sources = {}
+    deshared = 0
+    for model_info in model.model_infos:
+        plan = plan_filter(model_info, set(drop_materials or ()))
+        for key in filtered:
+            filtered[key] += plan[key]
+        before = len(plan["meshes"])
+        plan, source_slots = deshare_meshes(plan)
+        deshared += len(plan["meshes"]) - before
+        plans[id(model_info)] = plan
+        sources[id(model_info)] = source_slots
 
     captured = []
     owners = []
     for model_info in model.model_infos:
-        plan = plans.get(id(model_info))
+        plan = plans[id(model_info)]
+        source_slots = sources[id(model_info)]
         wrappers = list(model_info.model.meshes)
-        chosen = ([wrappers[i] for i in plan["meshes"]] if plan else wrappers)
-        for wrapper in chosen:
-            captured.append(_capture(wrapper.mesh, model_info,
-                                     dynamic_id=api["DYNAMIC_ID"]))
+        # Capture each ORIGINAL mesh once, then hand out one dict per new slot.
+        # `plan["meshes"]` is post-de-share, so it may name the same original
+        # mesh several times; capturing per slot would read the same buffers
+        # repeatedly, and SHARING one dict would let `_rechunk` mutate another
+        # slot's geometry.
+        once = {}
+        for slot, original in enumerate(plan["meshes"]):
+            if source_slots[slot] not in once:
+                once[source_slots[slot]] = _capture(
+                    wrappers[original].mesh, model_info,
+                    dynamic_id=api["DYNAMIC_ID"])
+            captured.append(dict(once[source_slots[slot]]))
             owners.append(model_info)
 
     for model_info in model.model_infos:
-        plan = plans.get(id(model_info))
-        if plan:
-            apply_filter(model_info, plan)
+        apply_filter(model_info, plans[id(model_info)])
 
     renamed = 0
     merged = 0
@@ -631,6 +647,7 @@ def convert(source: str, destination: str, cobra_dir: str | None = None,
                    "renamed_materials": renamed, "merged_materials": merged,
                    "colliders": colliders,
                    "model_name": renamed_model,
+                   "deshared_meshes": deshared,
                    "source_vertices": sum(d["count"] for d in captured)})
     report.update(filtered)
     return report

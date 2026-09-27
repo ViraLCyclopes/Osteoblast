@@ -72,3 +72,73 @@ def test_the_input_plan_is_not_mutated():
     deshare_meshes(original)
     assert original["objects"] == before_objects
     assert original["meshes"] == before_meshes
+
+
+import pytest
+
+KIT = os.path.dirname(os.path.dirname(OSTEOBLAST))
+COBRA = os.path.join(KIT, "Cobra Dev", "cobra-tools-master")
+PZ_MS2 = os.path.join(KIT, "JWE3 Ports", "VLAardvark", "_source",
+                      "aardvark_female_.ms2")
+
+needs_source = pytest.mark.skipif(
+    not (os.path.isfile(PZ_MS2) and os.path.isdir(COBRA)),
+    reason="PZ source .ms2 or cobra-tools not present")
+
+
+@needs_source
+def test_converting_the_aardvark_leaves_one_mesh_per_object(tmp_path):
+    """The real model, end to end: 15 meshes / 17 objects in, 17 / 17 out."""
+    from core import pz
+
+    out = str(tmp_path / "models.ms2")
+    report = pz.convert(PZ_MS2, out, cobra_dir=COBRA, model_name="aardvark_female")
+    assert report["deshared_meshes"] == 2
+
+    sys.path.insert(0, COBRA)
+    from generated.formats.ms2 import Ms2File
+    ms2 = Ms2File()
+    ms2.load(out)
+    for model_info in ms2.model_infos:
+        model = model_info.model
+        assert len(model.meshes) == len(model.objects), "one mesh per object"
+        by_mesh = {}
+        for obj in model.objects:
+            by_mesh.setdefault(int(obj.mesh_index), []).append(int(obj.material_index))
+        assert all(len(v) == 1 for v in by_mesh.values()), \
+            f"a mesh is still shared: {by_mesh}"
+
+
+@needs_source
+def test_deshare_does_not_cross_model_infos(tmp_path):
+    """Indices are per model_info; a duplicate must not leak between them."""
+    from core import pz
+
+    out = str(tmp_path / "models.ms2")
+    pz.convert(PZ_MS2, out, cobra_dir=COBRA, model_name="aardvark_female")
+    sys.path.insert(0, COBRA)
+    from generated.formats.ms2 import Ms2File
+    ms2 = Ms2File()
+    ms2.load(out)
+    for model_info in ms2.model_infos:
+        model = model_info.model
+        for obj in model.objects:
+            assert 0 <= int(obj.mesh_index) < len(model.meshes)
+            assert 0 <= int(obj.material_index) < len(model.materials)
+
+
+@needs_source
+def test_lod_object_ranges_survive_deshare(tmp_path):
+    from core import pz
+
+    out = str(tmp_path / "models.ms2")
+    pz.convert(PZ_MS2, out, cobra_dir=COBRA, model_name="aardvark_female")
+    sys.path.insert(0, COBRA)
+    from generated.formats.ms2 import Ms2File
+    ms2 = Ms2File()
+    ms2.load(out)
+    for model_info in ms2.model_infos:
+        model = model_info.model
+        for lod in model.lods:
+            first, last = int(lod.first_object_index), int(lod.last_object_index)
+            assert 0 <= first <= last <= len(model.objects)
