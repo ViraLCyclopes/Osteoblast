@@ -174,3 +174,85 @@ def test_the_converted_aardvark_carries_vanillas_shell_fields(tmp_path):
         else:
             assert set(values) == {(0, 0)}, \
                 "%s must carry vanilla's 0/0, got %s" % (material, values)
+
+
+def test_the_pz_shell_blend_mode_is_remapped_to_jwe3s():
+    """GAME-OBSERVED 2026-09-27: carrying PZ's 263 meant the shell never drew.
+
+    The fur body rendered, the fins' own 6 was already right, and nothing errored -
+    the shell geometry was simply not rasterised. Census: both vanilla JWE3 fur
+    species use 7 on the shell, PZ uses 263 (= 256 + 7, a high bit JWE3 does not
+    use), and every OTHER material's mode already agrees across the two games.
+
+        Pyroraptor_Fur_Shell        7      Aardvark_Female_Fur_Shell   263
+        Therizinosaurus_Fur_Shell   7
+    """
+    from core.pz import jwe3_blend_mode
+
+    assert jwe3_blend_mode(263) == 7, "PZ's alpha-blended shell mode"
+    # everything measured as already agreeing must pass through untouched
+    assert jwe3_blend_mode(0) == 0
+    assert jwe3_blend_mode(6) == 6
+    assert jwe3_blend_mode(7) == 7
+
+
+def test_an_unknown_blend_mode_is_left_alone():
+    """Only measured pairs are remapped; guessing bit semantics is how the BC1
+    rule got invented. An unknown value passes through and stays visible in the
+    build output rather than being silently rewritten."""
+    from core.pz import jwe3_blend_mode
+
+    assert jwe3_blend_mode(1234) == 1234
+
+
+@needs_source
+def test_chunks_are_not_shattered_into_slivers(tmp_path):
+    """Our chunker must produce vanilla-like chunk sizes, not thousands of slivers.
+
+    Measured 2026-09-27 on three models that import into Blender without trouble,
+    against our output which hangs it:
+
+        vanilla Pyroraptor    2,898 chunks  mean 45.1  median 45  <=4 tris:  4%
+        vanilla Ornithomimus  3,459 chunks  mean 43.6  median 32  <=4 tris:  1%
+        OURS                  7,786 chunks  mean 11.8  median  4  <=4 tris: 53%
+
+    `_group_faces` keys faces by bone and folds undersized static groups into the
+    DYNAMIC group - but only if a dynamic group exists. A mesh whose faces are all
+    rigid on some bone therefore keeps every 1-3 face group as its own chunk.
+    Cobra's own exporter hands ChunkedMesh a SINGLE bone id per object, which is
+    why vanilla partitions into even 32-64 triangle chunks.
+
+    Beyond Blender this is a real cost in game: chunks are draw/cull units.
+    """
+    import statistics
+    from core import pz
+
+    sys.path.insert(0, COBRA)
+    from generated.formats.ms2 import Ms2File
+
+    out = str(tmp_path / "models.ms2")
+    pz.convert(PZ_MS2, out, cobra_dir=COBRA, model_name="aardvark_female")
+    ms2 = Ms2File()
+    ms2.load(out, read_bytes=True, read_editable=True)
+
+    sizes = []
+    for wrapper in ms2.model_infos[0].model.meshes:
+        for chunk in wrapper.mesh.tri_chunks:
+            sizes.append(int(chunk.tris_count))
+
+    slivers = sum(1 for n in sizes if n <= 4) / len(sizes)
+    median = statistics.median(sizes)
+    assert slivers < 0.10, (
+        "%.0f%% of %d chunks are <=4 triangles; both vanilla references are "
+        "under 5%%" % (100 * slivers, len(sizes)))
+    assert median >= 16, (
+        "median chunk is %d triangles; both vanilla references are 32-45" % median)
+    # Format limits, not tuning: vanilla's largest chunk is 64 triangles, and a
+    # chunk's tri indices are uint8 so >255 vertices wraps silently. A repack pass
+    # that re-islanded its leftovers produced a 328-triangle chunk.
+    assert max(sizes) <= 64, "largest chunk is %d triangles; vanilla's is 64" % max(sizes)
+    for wrapper in ms2.model_infos[0].model.meshes:
+        for chunk in wrapper.mesh.vert_chunks:
+            assert int(chunk.vertex_count) <= 255, (
+                "chunk holds %d vertices; uint8 tri indices allow 255"
+                % int(chunk.vertex_count))

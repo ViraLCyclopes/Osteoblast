@@ -155,41 +155,195 @@ def _group_faces(data, api):
             key = bones.pop() if len(bones) == 1 else api["DYNAMIC_ID"]
         groups.setdefault(key, []).append(tuple(int(i) for i in face))
     dynamic = api["DYNAMIC_ID"]
-    if dynamic in groups:
-        for key, tris in tuple(groups.items()):
-            if key != dynamic and len(tris) < api["DISCARD_STATIC_TRIS"]:
-                groups[dynamic].extend(groups.pop(key))
+    # Fold undersized static groups into the dynamic one, CREATING it if the mesh
+    # has no dynamic faces of its own.
+    #
+    # Gating this on `dynamic in groups` - which is what the exporter's own
+    # comment describes - shattered any mesh whose faces are all rigid on some
+    # bone: every 1-3 face group survived as its own chunk. Measured 2026-09-27,
+    # the Aardvark came out at 7,786 chunks, median 4 triangles, 53% of them <= 4,
+    # against 2,898/median 45 for vanilla Pyroraptor and 3,459/median 32 for
+    # Ornithomimus. Chunks are draw and cull units, so that is a real cost in game
+    # as well as a pathological mesh to load in Blender.
+    #
+    # A dynamic chunk carries per-vertex weights instead of one bone index, which
+    # is always valid for a rigged mesh - it is what cobra's exporter emits for a
+    # skinned Blender object, and it lets `partition()` grow proper 60-triangle
+    # chunks instead of honouring an accidental per-bone split.
+    #
+    # NO_BONES_ID is excluded: an unrigged mesh has no weights to put in a dynamic
+    # chunk, and it is a single group anyway, so there is nothing to fold.
+    undersized = [key for key, tris in groups.items()
+                  if key not in (dynamic, api["NO_BONES_ID"])
+                  and len(tris) < api["DISCARD_STATIC_TRIS"]]
+    if undersized:
+        merged = groups.setdefault(dynamic, [])
+        for key in undersized:
+            merged.extend(groups.pop(key))
     return groups
+
+
+CHUNK_MAX_TRIS = 60
+CHUNK_MAX_VERTS = 60
+# Hard format limit, not a tuning knob: a chunk's tri indices are uint8.
+CHUNK_MAX_LOCAL_VERTS = 255
+
+
+def _vert_tuple(data, g, blended):
+    """One vertex in the layout `set_verts` expects."""
+    return (
+        data["vertices"][g],
+        blended,                         # use_blended_weights
+        data["normals"][g],
+        data["normals_custom"][g],
+        data["negate_bitangents"][g],
+        data["tangents"][g],
+        data["uvs"][g],
+        data["colors"][g],
+        data["weights"][g],
+        data["wind"][g],
+        data["whatever"][g],
+        data["lod_keys"][g],
+        data["center_keys"][g],
+    )
+
+
+def _islands(faces):
+    """Split faces into connected components, joined by shared vertices."""
+    parent: dict[int, int] = {}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for face in faces:
+        for v in face:
+            parent.setdefault(v, v)
+        union(face[0], face[1])
+        union(face[0], face[2])
+    grouped: dict[int, list] = {}
+    for face in faces:
+        grouped.setdefault(find(face[0]), []).append(face)
+    return list(grouped.values())
+
+
+def _pack_islands(faces, max_tris=CHUNK_MAX_TRIS, max_verts=CHUNK_MAX_VERTS):
+    """(islands too big to be one chunk, buckets of small islands packed together).
+
+    **Cobra's chunker cannot cross an island boundary.** `Chunk.grow` only ever
+    adds DIRECT NEIGHBOURS of tris already in the chunk, and when none remain it
+    breaks - for static chunks the `break` sits immediately above commented-out
+    code whose own label is "avoid tiny chunks". So every disconnected scrap of
+    geometry becomes its own chunk however small it is, and fur fin cards are
+    isolated quads: 2 triangles each, one chunk each.
+
+    Measured 2026-09-27, that gave the Aardvark 7,786 chunks at median 4 triangles
+    with 53% of them <= 4, against vanilla Pyroraptor's 2,898/median 45 and
+    Ornithomimus' 3,459/median 32. Vanilla is even because Frontier's own exporter
+    packs unrelated cards into one chunk; cobra's does not, so we do it here.
+
+    Chunks are draw and cull units, so this is a real cost in game, not only a
+    pathological mesh for Blender to load.
+    """
+    big, small = [], []
+    for island in _islands(faces):
+        (big if len(island) > max_tris else small).append(island)
+
+    # First-fit-decreasing: keeps buckets full without needing adjacency.
+    packed, current, current_verts = [], [], set()
+    for island in sorted(small, key=len, reverse=True):
+        verts = {v for face in island for v in face}
+        if current and (len(current) + len(island) > max_tris
+                        or len(current_verts | verts) > max_verts):
+            packed.append(current)
+            current, current_verts = [], set()
+        current.extend(island)
+        current_verts |= verts
+    if current:
+        packed.append(current)
+    return big, packed
+
+
+def _pack_buckets(buckets, max_tris=CHUNK_MAX_TRIS, max_verts=CHUNK_MAX_VERTS):
+    """First-fit face buckets into chunk-sized groups, each bucket ATOMIC.
+
+    Not `_pack_islands`: that recomputes connectivity, and leftovers taken from one
+    island are still joined to each other, so re-islanding merges them straight
+    back into a single oversized island. Doing that shipped a 328-triangle chunk
+    where vanilla's largest is 64 - and since a chunk's vertex indices are uint8,
+    an oversized chunk corrupts silently once it passes 255 vertices.
+    """
+    out, current, current_verts = [], [], set()
+    for bucket in sorted(buckets, key=len, reverse=True):
+        verts = {v for face in bucket for v in face}
+        if current and (len(current) + len(bucket) > max_tris
+                        or len(current_verts | verts) > max_verts):
+            out.append(current)
+            current, current_verts = [], set()
+        current.extend(bucket)
+        current_verts |= verts
+    if current:
+        out.append(current)
+    return out
 
 
 def _rechunk(data, api):
     """(tris_chunks, verts) in the layout `mesh.tris` and `set_verts` expect."""
     out_tris: list = []
     out_verts: list = []
-    is_shell = data["shell_count"] > 1
     dynamic = api["DYNAMIC_ID"]
     for bone_id, faces in _group_faces(data, api).items():
-        # partition() indexes in_tris into in_verts, so remap to group-local.
-        used = sorted({i for face in faces for i in face})
-        local = {global_i: i for i, global_i in enumerate(used)}
-        in_verts = [(
-            data["vertices"][g],
-            bone_id == dynamic,              # use_blended_weights
-            data["normals"][g],
-            data["normals_custom"][g],
-            data["negate_bitangents"][g],
-            data["tangents"][g],
-            data["uvs"][g],
-            data["colors"][g],
-            data["weights"][g],
-            data["wind"][g],
-            data["whatever"][g],
-            data["lod_keys"][g],
-            data["center_keys"][g],
-        ) for g in used]
-        in_tris = [tuple(local[i] for i in face) for face in faces]
-        api["ChunkedMesh"](in_tris, in_verts, out_tris, out_verts,
-                           bone_id, is_shell).partition()
+        blended = bone_id == dynamic
+
+        def emit(bucket):
+            used = sorted({i for face in bucket for i in face})
+            if len(used) > CHUNK_MAX_LOCAL_VERTS:
+                # A chunk's tri indices are written as uint8, so this wraps rather
+                # than erroring - exactly the class of silent corruption that is
+                # invisible until the game renders garbage.
+                raise ConversionError(
+                    "chunk would hold %d vertices; the format allows %d"
+                    % (len(used), CHUNK_MAX_LOCAL_VERTS))
+            local = {global_i: i for i, global_i in enumerate(used)}
+            out_verts.extend(_vert_tuple(data, g, blended) for g in used)
+            out_tris.append((bone_id, [[local[i] for i in face] for face in bucket]))
+
+        big, packed = _pack_islands(faces)
+        leftovers = list(packed)
+        for island in big:
+            # Large connected islands are exactly what partition() is good at, so
+            # let cobra split them by adjacency. It indexes in_tris into in_verts,
+            # so remap to island-local first, then map its chunks back.
+            used = sorted({i for face in island for i in face})
+            local = {global_i: i for i, global_i in enumerate(used)}
+            in_verts = [_vert_tuple(data, g, blended) for g in used]
+            in_tris = [tuple(local[i] for i in face) for face in island]
+            chunks, _verts = [], []
+            # is_shell=False on purpose: it would drop cobra to 8-triangle chunks
+            # "to avoid flickering", and vanilla's own shells measure 60-64.
+            api["ChunkedMesh"](in_tris, in_verts, chunks, _verts,
+                               bone_id, False).partition()
+            for _bone, local_tris in chunks:
+                # Back to global indices, so a short chunk can be repacked with
+                # others rather than shipped as a sliver. partition() fills
+                # greedily and leaves a remainder per island; on its own that left
+                # 12% of chunks at <= 4 triangles.
+                globals_ = [[used[i] for i in tri] for tri in local_tris]
+                if len(globals_) >= CHUNK_MAX_TRIS // 2:
+                    emit(globals_)
+                else:
+                    leftovers.append(globals_)
+
+        # One more first-fit pass over everything short, across all islands.
+        for bucket in _pack_buckets(leftovers):
+            emit(bucket)
     return out_tris, out_verts
 
 
@@ -252,7 +406,8 @@ def plan_filter(model_info, drop: set[str]) -> dict:
         cursor += survivors
 
     return {
-        "materials": [(materials[i].name, int(materials[i].blend_mode))
+        "materials": [(materials[i].name,
+                       jwe3_blend_mode(materials[i].blend_mode))
                       for i in keep_material],
         "objects": kept_objects,
         "meshes": kept_meshes,
@@ -303,6 +458,28 @@ def deshare_meshes(plan: dict) -> tuple[dict, list[int]]:
 
 FUR_SHELL_SUFFIX = "_fur_shell"
 VANILLA_SHELL_LAYERS = 3
+
+# PZ blend mode -> JWE3 blend mode, for the modes that actually differ.
+#
+# GAME-OBSERVED 2026-09-27: with PZ's 263 the fur SHELL was never rasterised. The
+# body rendered, the fin's 6 was already right, the OVL packed and collected, and
+# nothing errored - the shell just did not draw.
+#
+# Census: both vanilla JWE3 fur species agree on 7, and every other mode already
+# matches across the two games, so this is the single disagreement:
+#
+#     Pyroraptor_Fur_Shell       7     Aardvark_Female_Fur_Shell  263
+#     Therizinosaurus_Fur_Shell  7     (263 == 256 + 7)
+#
+# Only MEASURED pairs are remapped. 263 looks like "7 plus a high bit JWE3 does
+# not use", and masking on that theory would be inventing bit semantics - the same
+# move that produced the since-disproven BC1 rule.
+BLEND_MODE_REMAP = {263: 7}
+
+
+def jwe3_blend_mode(value: int) -> int:
+    """Translate one PZ material blend mode, leaving unmeasured values alone."""
+    return BLEND_MODE_REMAP.get(int(value), int(value))
 
 
 def replicate_shells(plan: dict, layers: int = VANILLA_SHELL_LAYERS
