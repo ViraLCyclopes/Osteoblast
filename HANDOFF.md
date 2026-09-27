@@ -457,32 +457,49 @@ clip selection, renaming, and `drop_floats`.
 
 ### Next
 
-- **A build is INSTALLED and waiting for a game test** (2026-09-26). VLAardvark
-  ships `restloop01` ACL-compressed; `VLAardvark.ovs.anim_l0` (9,514 B) and
-  `_l1` (7,532 B) sit beside the Scenery OVL in the live install, and the gates
-  pass against the bundle extracted back out of it. Rebuild the game-verified
-  version with `python build_aardvark.py --install` (no `--acl`).
-  `_install_backup_20260926_174704/` is the previous install.
-  Deliberately **not** `--drop-floats`: the game-verified dtype-0 build keeps all
-  10 scalar channels, so the codec is the only variable, and the scalar blob
-  (`compressed_floats`) gets exercised rather than skipped.
+**Nothing here is blocked.** The live install is the working build; the one open
+question is parked deliberately, not left dangling.
 
-- **Test it in game.** Point VLAardvark's `build_aardvark.py` at
-  `core/acl.transcode` instead of `core/anim.transcode` and deploy. Everything
-  measurable offline has been measured; this is the only thing left that can
-  falsify it.
-- `wrap_optimized` is `False` on every clip. Vanilla uses it for loops — it drops
-  the repeated final sample and shifts the reported duration by a frame. Worth
-  trying on a looping deco once the plain case is proven, not before.
-- `--precision` is unset, so ACL's default applies. `0.0001` matched vanilla
-  sub-track counts on Acro; whether that transfers to a 143-bone foreign rig is
-  still unknown, and now cheap to sweep.
-- `manis_database_cmd.py` still cannot be pointed at a dtype-0 or PZ bundle: it
-  reads its samples by decoding ACL blobs already in the file (line ~641). That
-  is why `core/acl.py` is a separate writer rather than a flag on that script.
-  Making its sample source pluggable would let the two converge.
-- `export_splice.py` / `track_growth` were the suggested shortcut and were not
-  needed — nothing here uses a template bundle.
+State as of 2026-09-26:
+
+- **Installed and game-verified**: VLAardvark ships **38 clips, self-contained
+  ACL**, 3,074,542 B, no `.ovs.anim_*` streams. Rebuild it with
+  `python build_aardvark.py --acl --all-clips --install`.
+- Drop `--all-clips` for the single `restloop01` build (also verified).
+- Drop `--acl` for the dtype-0 build (also verified, 13.31 MB for 38 clips).
+- **Do NOT add `--acl-database`** — it aborts the game, see the table above.
+  It stays in the CLI because it is right for a DINOSAUR target.
+- `_install_backup_20260926_174704/` is the pre-ACL install.
+
+Worth doing next, roughly in order of value:
+
+1. **Wire ACL into `plugin/export_manis.py`.** It can still only write dtype 0,
+   and `bonemask.sync_file` documents the gap in as many words: "a Blender-exported
+   bundle is UNCOMPRESSED (dtype 0) ... the mask step belongs after the ACL
+   re-encode". Now there is one, and it is byte-verified against
+   `manis_database_cmd.py`. This is what moving the writer into cobra-tools was
+   for. A Blender target is a DINOSAUR, so it wants the database-backed form,
+   which is the path that already reproduces vanilla exactly.
+2. **Port another PZ animal.** The route is proven end to end now; the Aardvark
+   was only ever a test vehicle.
+3. `--precision` is unset, so ACL's default applies — and that default is what
+   Frontier used, since rebuilding a vanilla bundle at it is byte-identical. Only
+   worth touching if you want accuracy over streaming on a specific clip.
+4. `manis_database_cmd.py` still cannot be pointed at a dtype-0 or PZ bundle: it
+   reads its samples by decoding ACL blobs already in the file (line ~641). That
+   is why `acl_writer.py` is a separate writer. Making its sample source pluggable
+   would let the two converge.
+
+Deliberately NOT next: chasing the 0xFDEAD. Four controlled builds separate it
+cleanly, both dumps are identical, and neither the stream name nor the four
+writer defects moved it. The next step there is a debugger on the abort site or
+`jwe3-bridge` instrumentation to see whether the `anim_l0` archive is ever
+mounted — a session of its own, and the payoff is ~2 MB of residency on a deco.
+
+Loose ends for the user: Osteoblast is on branch `acl-from-scratch`, one
+fast-forward from `main`. cobra-tools (`virals`) has `source/formats/manis/acl_writer.py`,
+`source/formats/manis/bonemask.py` and five new `tests/test_manis_*.py`
+uncommitted, per the convention that the user commits their own work there.
 
 ## 5. Process lessons
 
