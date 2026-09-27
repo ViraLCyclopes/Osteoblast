@@ -110,7 +110,8 @@ def _capture(mesh, model_info, dynamic_id: int = -1):
         # tri "to account for the flipped normals from mirroring in blender").
         # Feeding raw tris to the setter reverses them exactly once, which
         # inverts every normal in the model - game-observed 2026-09-26.
-        "faces": np.flip(np.asarray(mesh.tri_indices).reshape(-1, 3), axis=-1),
+        "faces": _drop_degenerate(
+            np.flip(np.asarray(mesh.tri_indices).reshape(-1, 3), axis=-1)),
         "vertices": np.asarray(mesh.vertices),
         "normals": np.asarray(mesh.normals),
         "normals_custom": np.asarray(mesh.normals_custom),
@@ -133,6 +134,33 @@ def _capture(mesh, model_info, dynamic_id: int = -1):
         "precision": getattr(model_info, "precision",
                              getattr(mesh, "precision", 1.0)),
     }
+
+
+def _drop_degenerate(faces):
+    """Discard triangles that name the same vertex twice.
+
+    **Planet Zoo ships these; JWE3 does not.** Measured 2026-09-27 on the Aardvark:
+    PZ's fin carries 1,879 of 22,962 (8.2%) triangles whose three indices are not
+    distinct, and every other PZ mesh carries none. Vanilla JWE3 fins - Pyroraptor,
+    Ornithomimus - carry zero.
+
+    Such a triangle has no area, so nothing visible is lost. What it DOES produce
+    is a self-edge (a, a) and a pile of non-manifold ones: our fin measured 1,305
+    self-edges and edges shared by up to 8 faces, against vanilla's 0 and a clean
+    manifold 2. That is what made Blender 5.2 hang for minutes entering Edit Mode
+    on the fin - 4.5 tolerates it, 5.2 does not, and vanilla's larger 35,346-poly
+    fin enters in 0.11s.
+
+    Dropping them is also what keeps the model closest to vanilla, which is the
+    standing requirement for this port.
+    """
+    import numpy as np
+
+    if faces.size == 0:
+        return faces
+    a, b, c = faces[:, 0], faces[:, 1], faces[:, 2]
+    keep = (a != b) & (b != c) & (a != c)
+    return faces[keep]
 
 
 def _group_faces(data, api):

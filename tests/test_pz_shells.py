@@ -306,3 +306,38 @@ def test_every_triangle_keeps_its_three_vertex_positions(tmp_path):
     assert not stray, (
         "%d of %d distinct triangles do not exist in the PZ source - the chunker "
         "rewired them" % (len(stray), len(produced)))
+
+
+@needs_source
+def test_degenerate_triangles_are_dropped(tmp_path):
+    """PZ ships zero-area triangles; JWE3 does not, and Blender 5.2 chokes on them.
+
+    Measured 2026-09-27: PZ's Aardvark fin carries 1,879 of 22,962 triangles whose
+    three indices are not distinct (8.2%), every other PZ mesh carries none, and
+    vanilla Pyroraptor/Ornithomimus fins carry none. Carrying them across gave our
+    fin 1,305 self-edges and edges shared by up to 8 faces, against vanilla's 0 and
+    a manifold 2 - which hung Blender 5.2 for minutes entering Edit Mode, while
+    vanilla's LARGER fin entered in 0.11s.
+    """
+    import numpy as np
+    from core import pz
+
+    sys.path.insert(0, COBRA)
+    from generated.formats.ms2 import Ms2File
+
+    out = str(tmp_path / "models.ms2")
+    pz.convert(PZ_MS2, out, cobra_dir=COBRA, model_name="aardvark_female")
+    ms2 = Ms2File()
+    ms2.load(out, read_bytes=True, read_editable=True)
+
+    self_edges = 0
+    for wrapper in ms2.model_infos[0].model.meshes:
+        tris = np.asarray(wrapper.mesh.tris)
+        if tris.size == 0:
+            continue
+        for tri in tris:
+            if len({int(x) for x in tri}) < 3:
+                self_edges += 1
+    assert self_edges == 0, (
+        "%d triangles still name a vertex twice; vanilla JWE3 fins have none"
+        % self_edges)
