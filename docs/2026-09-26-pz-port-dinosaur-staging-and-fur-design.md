@@ -180,10 +180,40 @@ constants; `pShellMap` and `pFinAlphaTexture` pointed at `DinosaurFur`'s.
 textures plus the swatch/variant system to buy colour morphs this port does not
 use. YAGNI.
 
-### 2e. Prefab packages
+### 2e. Prefab shape
 
-Add `DinosaurFur`, `SwatchLibrary`, `LandDinosaurCommon` alongside the mod's own
-package, as `VLAD_AcrocanthosaurusFemale_Visual` does.
+Copy `VLAD_AcrocanthosaurusFemale_Visual`, which is a SHIPPED WORKING mod doing
+exactly what this port needs - an animated deco with dinosaur materials and the
+shared commons:
+
+    Prefab = 'BLDG_StaticModel'
+    AssetPackageProvider = { LoaderPath = '.' }
+    AssetPackageLoader   = { PackageNames = {
+        <our own package>, 'LandDinosaurCommon', 'SwatchLibrary', 'DinosaurFur' } }
+    ModelSkeleton = { ModelName = <asset> }
+    Model         = { ModelName = { __property = 'ModelName' } }
+    Animation     = { AnimName = <clip>, RandomiseStartProp = true }
+
+Two things this settles:
+
+- **The packages load through the `AssetPackageLoader` COMPONENT, with
+  `AssetPackageProvider`** - not through the `AssetPackages` PROPERTY that this
+  mod's current `BaseSimpleScenery` prefab uses. That is the mechanism the
+  CLAUDE.md note means when it says a non-dinosaur base must list the commons
+  itself.
+- `Animation` on a deco happily plays a `$`-separated clip name
+  (`Acrocanthosaurus$StandIdle01`), so the `@` this mod uses is a convention, not
+  a requirement.
+
+**This changes the prefab's BASE**, from `BaseSimpleScenery` to
+`BLDG_StaticModel`, and the current base is game-verified with animation. So the
+prefab change belongs in phase 2 and must be bisectable: if the fur build fails,
+re-test with the fur materials swapped out but the new base kept, to separate a
+base/package fault from a material fault.
+
+We do NOT copy VLAD's `DinosaurMaterialLayering/Variation/Patterning/Effects` -
+those serve the layered dinosaur materials and their `Resource` names come from a
+species package we do not have.
 
 ## Gates
 
@@ -199,11 +229,19 @@ Offline, before any install:
 
 ## Open risks
 
-1. **Only the game can answer** whether `_Base`/`_Shell` render without the
-   `DinosaurMaterial*` component stack, on a prefab that is also doing
-   `ModelSkeleton` + `Animation`. Vanilla never combines those: VLAD's animated
-   decos are posed `BLDG_StaticModel` with no animation, and real dinosaurs get
-   the packages from `DinosaurCore`. Keep `--borrow-materials` as the bisector.
+1. Whether `_Base`/`_Shell` render **without** the `DinosaurMaterial*` stack.
+   VLAD carries that stack because its materials are the layered dinosaur ones
+   (`Acrocanthosaurus_Layers` etc.); the plain fur shaders have no `pLayered_*`
+   slots, so they should not need it. Unproven either way - if the fur renders
+   black or flat, adding the stack is the first thing to try. Keep
+   `--borrow-materials` as the bisector.
+
+   **An earlier version of this spec called "animation + dinosaur materials +
+   the commons on a non-dinosaur base" the main risk, on the grounds that vanilla
+   never combines them. That was wrong** - `VLAD_AcrocanthosaurusFemale_Visual`
+   does exactly that and ships working (see below). The claim came from a grep
+   filtered to patterns that could not have matched an `Animation` component; the
+   mod is called VLAnimatedDinosaurDecos.
 2. Whether the fur cards read correctly at all on a deco.
 3. Base colour must be re-encoded `BC1_UNORM_SRGB`, not PZ's `BC7_UNORM_SRGB`, or
    the model renders BLACK - already handled in `materials.py`, but the fur FGMs
