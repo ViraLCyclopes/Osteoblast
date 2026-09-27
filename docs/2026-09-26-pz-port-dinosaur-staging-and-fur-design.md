@@ -169,16 +169,34 @@ repeat that reading.
 
 | material | shader |
 |---|---|
-| `aardvark_female_fur` | `DinosaurFur_Vanilla_Base` |
+| `aardvark_female_fur` | `DinosaurFur_Vanilla_BaseLayered` |
 | `aardvark_female_fur_shell` | `DinosaurFur_Vanilla_Shell` |
 | `aardvark_female_fur_fin` | `DinosaurFur_Vanilla_Fin` |
 
-Four base textures remapped per the table above; patterning left as RGBA
-constants; `pShellMap` and `pFinAlphaTexture` pointed at `DinosaurFur`'s.
+**`_BaseLayered`, not plain `_Base`** - reversing an earlier decision in this spec.
+Two measurements settle it:
 
-**Plain `_Base`, not `_BaseLayered`** - the layered variant costs 6 `pLayered_*`
-textures plus the swatch/variant system to buy colour morphs this port does not
-use. YAGNI.
+- **Nothing ships `_Base`.** Across everything extracted it appears in exactly one
+  file: its own template inside `DinosaurFur`. Every real species body is
+  `_BaseLayered`. Choosing `_Base` would have picked the one fur shader with no
+  shipped exercise, which is the opposite of what a vanilla-shaped port wants.
+- **It costs nothing.** In the `baselayered` template EVERY texture-ish slot is
+  `FgmDtype.RGBA`, including all six `pLayered_*`. And Pyroraptor's own body FGM
+  supplies only four real textures - `pBaseAOTexture`, `pBaseDiffuseTexture`,
+  `pBaseNormalTexture` and `pLayered_BlendWeights`; its transmission slot and both
+  patterning maps are constants. So `_BaseLayered` needs the same three PZ
+  textures as `_Base`, with everything else constant.
+
+Per material:
+
+- **body** - PZ's AO / base colour / normal remapped per the slot table;
+  `pBaseTransmissionTexture`, both patterning maps and all six `pLayered_*` left
+  as constants. Pyroraptor points `pLayered_BlendWeights` at its own
+  `pyroraptor.playered_blendweights.tex`; we start with the constant, since we
+  have no layer set for it to weight.
+- **shell** - same three + `pShellMap` -> `DinosaurFur`'s `shell.pshellmap`.
+- **fin** - same three + `pFinAlphaTexture` -> `DinosaurFur`'s
+  `fin.pfinalphatexture`.
 
 ### 2e. Prefab shape
 
@@ -229,11 +247,15 @@ Offline, before any install:
 
 ## Open risks
 
-1. Whether `_Base`/`_Shell` render **without** the `DinosaurMaterial*` stack.
-   VLAD carries that stack because its materials are the layered dinosaur ones
-   (`Acrocanthosaurus_Layers` etc.); the plain fur shaders have no `pLayered_*`
-   slots, so they should not need it. Unproven either way - if the fur renders
-   black or flat, adding the stack is the first thing to try. Keep
+1. **Whether `_BaseLayered` needs the `DinosaurMaterial*` stack.** Both
+   Pyroraptor and VLAD carry it, and its `Resource` names (`<Species>_Layers`,
+   `_VariantSet_01`, `_PatternSet_01`, `_Effects`) come from a species package we
+   do not have for the Aardvark. The plan starts WITHOUT the stack, on the
+   grounds that every `pLayered_*` slot is a constant so there is nothing for a
+   layer set to resolve against. If the fur renders black, flat or untextured,
+   the escalation order is: (a) add the stack with our own layer/variant/pattern
+   resources, (b) add it pointing at a vanilla species' resources and declare
+   that species' package. VLAD proves (b)-shaped setups work. Keep
    `--borrow-materials` as the bisector.
 
    **An earlier version of this spec called "animation + dinosaur materials +
@@ -251,5 +273,5 @@ Offline, before any install:
 
 - Turning the Aardvark into a species (FDB rows, motiongraph, lifecycle).
 - The PZ colour-morph set, i.e. skin sets.
-- `_BaseLayered` and the swatch/variant/patterning stack.
+- The `DinosaurMaterial*` component stack and its layer/variant/pattern resources (see risk 1 - added only if needed).
 - Locating PZ's own shared shell map and fin alpha - JWE3's are reused instead.
