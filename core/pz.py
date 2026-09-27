@@ -328,14 +328,22 @@ def _rechunk(data, api):
             chunks, _verts = [], []
             # is_shell=False on purpose: it would drop cobra to 8-triangle chunks
             # "to avoid flickering", and vanilla's own shells measure 60-64.
-            api["ChunkedMesh"](in_tris, in_verts, chunks, _verts,
-                               bone_id, False).partition()
-            for _bone, local_tris in chunks:
-                # Back to global indices, so a short chunk can be repacked with
-                # others rather than shipped as a sliver. partition() fills
-                # greedily and leaves a remainder per island; on its own that left
-                # 12% of chunks at <= 4 triangles.
-                globals_ = [[used[i] for i in tri] for tri in local_tris]
+            chunked = api["ChunkedMesh"](in_tris, in_verts, chunks, _verts,
+                                         bone_id, False)
+            chunked.partition()
+            for chunk in chunked.chunks:
+                # `chunk.tris` is ISLAND-local, so it maps back through `used`.
+                # The (bone_id, tris) tuples partition() appends to `chunks` do
+                # NOT: `remap()` rewrites those to CHUNK-local indices against the
+                # chunk's own vertex subset. Mapping those through `used` indexes
+                # arbitrary vertices and shreds the mesh into spikes - and it
+                # survives both gates, because the triangle COUNT and the overall
+                # bounding box are unchanged. Found in Blender, 2026-09-27.
+                globals_ = [[used[i] for i in tri] for tri in chunk.tris]
+                if not globals_:
+                    continue
+                # Repack short chunks rather than ship slivers: partition() fills
+                # greedily and leaves a remainder per island.
                 if len(globals_) >= CHUNK_MAX_TRIS // 2:
                     emit(globals_)
                 else:

@@ -256,3 +256,53 @@ def test_chunks_are_not_shattered_into_slivers(tmp_path):
             assert int(chunk.vertex_count) <= 255, (
                 "chunk holds %d vertices; uint8 tri indices allow 255"
                 % int(chunk.vertex_count))
+
+
+@needs_source
+def test_every_triangle_keeps_its_three_vertex_positions(tmp_path):
+    """The gate that was missing: chunking must not move a triangle's corners.
+
+    Triangle COUNT and the overall bounding box both survive a wrong index remap -
+    the vertices are all still there, just wired together differently - so
+    `verify()` passed while the mesh rendered as shredded spikes in Blender
+    (2026-09-27). Compare the multiset of position-triples instead, per mesh, which
+    pins the actual topology.
+    """
+    import numpy as np
+    from core import pz
+
+    sys.path.insert(0, COBRA)
+    from generated.formats.ms2 import Ms2File
+
+    out = str(tmp_path / "models.ms2")
+    pz.convert(PZ_MS2, out, cobra_dir=COBRA, model_name="aardvark_female")
+
+    def triangle_positions(path):
+        ms2 = Ms2File()
+        ms2.load(path, read_bytes=True, read_editable=True)
+        per_mesh = []
+        for wrapper in ms2.model_infos[0].model.meshes:
+            mesh = wrapper.mesh
+            verts = np.asarray(mesh.vertices)
+            tris = np.asarray(mesh.tris)
+            if verts.size == 0 or tris.size == 0:
+                per_mesh.append(set())
+                continue
+            rounded = np.round(verts.astype(np.float64), 4)
+            bag = set()
+            for tri in tris:
+                corners = sorted(tuple(rounded[i]) for i in tri)
+                bag.add(tuple(corners))
+            per_mesh.append(bag)
+        return per_mesh
+
+    before = triangle_positions(PZ_MS2)
+    after = triangle_positions(out)
+    # De-share and shell layering duplicate meshes, so compare as a whole model:
+    # every triangle we emit must exist in the source.
+    source = set().union(*before) if before else set()
+    produced = set().union(*after) if after else set()
+    stray = produced - source
+    assert not stray, (
+        "%d of %d distinct triangles do not exist in the PZ source - the chunker "
+        "rewired them" % (len(stray), len(produced)))
