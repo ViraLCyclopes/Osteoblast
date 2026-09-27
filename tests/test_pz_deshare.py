@@ -177,7 +177,8 @@ def test_fur_mesh_fields_match_vanilla_not_the_pz_source(tmp_path):
     after.load(out, read_bytes=True, read_editable=True)
     for wrapper in after.model_infos[0].model.meshes:
         mesh = getattr(wrapper, "mesh", wrapper)
-        assert int(getattr(mesh, "shell_count", 0)) == 0,             "shell_count must match vanilla's 0; JWE3 sets shell count in the FGM"
+        assert int(getattr(mesh, "shell_count", 0)) == 0, (
+            "shell_count must match vanilla's 0; JWE3 sets shell count in the FGM")
         assert float(getattr(mesh, "fur_length", 0.0)) == 0.0
 
 
