@@ -157,13 +157,41 @@ total triangle count unchanged; per-material triangle counts unchanged.
 
 ### 2c. Fur vertex data
 
-Verify with mesh buffers LOADED whether the PZ source supplies
-`fur_length`/`fur_width`/`fur_clump` and the extra UV layer that `_fur` and
-`_fur_shell` require. If absent, fall back to `FUR_VGROUPS` defaults.
+**SUPERSEDED - this section asked the wrong question of the wrong struct.**
 
-An earlier probe reported `fur_length=None` on both PZ Aardvark AND vanilla
-Pyroraptor - that was the buffers not being loaded, not missing data. Do not
-repeat that reading.
+`fur_length` cannot be read off a JWE3 mesh at all: `ChunkedMesh.read_verts`
+assigns `self.fur_length = 0.0` unconditionally at the end, and only
+`MeshData.import_fur_as_weights` (never called on this path) sets it otherwise. It
+reads 0.0 on vanilla and on our output alike. `shell_count` is likewise not a
+`ChunkedMesh` field - `ms2.xml:632-633` declares `shell_index` and `shell_count`
+on `TriChunk`, and `ChunkedMesh.tris`'s setter copies the mesh-level runtime
+attribute onto every chunk. So a probe reading either off a reloaded mesh gets a
+default and can never disagree with anything.
+
+The earlier `fur_length=None` reading was unloaded buffers; adding the load flags
+fixed that and left this second artefact in place, which is how the Task 6 ruling
+came to assert two tautologies.
+
+What actually governs fur volume, measured at chunk level on vanilla
+Pyroraptor_Female and Therizinosaurus_Female:
+
+| material | shell_index / shell_count |
+| --- | --- |
+| `_Fur`, `_Feathers`, `_Fur_Fin` | 0 / 0 |
+| `_Fur_Shell` | **three meshes**, 0/3, 1/3, 2/3 |
+
+The three shell meshes are the same geometry with the same chunk count; only the
+index differs, and the shader takes its displacement from
+`shell_index / shell_count`. Both species' shell FGMs set
+`pDinosaurFur_OverrideShellCount = -1` ("use the mesh's count"), so **the layer
+count is geometry, not an FGM value**. PZ stores the geometry ONCE and says
+`ModelFlag.num_shells = 5` instead, so this is a conversion: `replicate_shells`
+triples each shell object and recomputes the LOD object ranges.
+
+Do NOT feed the layer count into chunking. `_rechunk` reads `shell_count > 1` to
+pick cobra's 8-triangle shell chunks over 60, and vanilla's own shells measure
+mean 60.5 / max 64 triangles per chunk - the 8 is a Blender-exporter heuristic
+("to avoid flickering") that vanilla contradicts.
 
 ### 2d. Three FGMs
 
@@ -199,6 +227,34 @@ Per material:
   `fin.pfinalphatexture`.
 
 ### 2e. Prefab shape
+
+**SUPERSEDED - the conclusion below is wrong, and shipping it put the live install
+in a state the game had already rejected.** Kept because the reasoning is the
+instructive part.
+
+VLAD **splits** the two roles across two prefabs, and this section copied half of
+one onto the other:
+
+| prefab | base | carries |
+| --- | --- | --- |
+| `VLAD_AcrocanthosaurusFemale` | `BaseSimpleScenery` | `AssetPackages` + `HitcheckModel` Properties; placeable |
+| `..._Visual` | `BLDG_StaticModel` | `AssetPackageLoader` + component stack; **no HitcheckModel** |
+
+The visual is not placeable and is reached through VLAD's own
+`VLAD_DinoSkinController.VisualPrefab` - a custom component this mod does not
+have. With one prefab doing both jobs, the base must be the one that DECLARES both
+Properties, which is `BaseSimpleScenery`. Rooting it on `BLDG_StaticModel` while
+still passing an untyped `HitcheckModel` is precisely the combination bisected
+against the running game earlier the same day, which logged `Error compiling
+prefab` for both prefabs.
+
+So the packages stay in the `AssetPackages` **Property**. That form is
+game-verified for this mod - both install backups predating the change carry it
+and the mod placed and animated - and it takes the three shared fur packages just
+as happily. The CLAUDE.md note that a non-dinosaur base must list the commons
+itself is about WHICH packages are needed, not about the mechanism that loads them.
+
+The original text follows.
 
 Copy `VLAD_AcrocanthosaurusFemale_Visual`, which is a SHIPPED WORKING mod doing
 exactly what this port needs - an animated deco with dinosaur materials and the
@@ -265,9 +321,20 @@ Offline, before any install:
    filtered to patterns that could not have matched an `Animation` component; the
    mod is called VLAnimatedDinosaurDecos.
 2. Whether the fur cards read correctly at all on a deco.
-3. Base colour must be re-encoded `BC1_UNORM_SRGB`, not PZ's `BC7_UNORM_SRGB`, or
-   the model renders BLACK - already handled in `materials.py`, but the fur FGMs
-   are new code paths and must not regress it.
+3. ~~Base colour must be re-encoded `BC1_UNORM_SRGB`, not PZ's `BC7_UNORM_SRGB`,
+   or the model renders BLACK.~~ **DISPROVEN** - a census of vanilla
+   `BLDG_Classic_Materials.ovl` is 17 `BC7_UNORM_SRGB` against 2 `BC1_UNORM_SRGB`,
+   and the black model that produced this claim was black for an unrelated reason.
+   `FORMAT_REMAP` is deliberately empty; BC1 is 4 bpp with 1-bit alpha, so the
+   remap was discarding base-colour detail for nothing.
+4. **Our chunks carry `cone_apex = 0` where vanilla populates it** (147 of
+   Pyroraptor's 306 body chunks are non-zero). This is a pre-existing gap in the
+   whole port pipeline, not a fur regression - the two builds that were
+   game-verified to render also shipped zeros - and cobra cannot currently produce
+   it for JWE3 anyway: `ChunkedMesh.update_chunk_bounds` only writes the apex when
+   `flag == 13`, and every vanilla JWE3 mesh measures `ChunkedModelFlag: 0`. It is
+   a per-chunk sort origin for alpha-blended geometry, so if the fur shell pops or
+   sorts wrongly against the body while opaque surfaces look fine, start here.
 
 ## Out of scope
 

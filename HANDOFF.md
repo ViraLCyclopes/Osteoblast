@@ -456,12 +456,107 @@ whose gap `bonemask.sync_file` already documents, and for any future Cobra game.
 `Osteoblast/core/acl.py` is only the Planet Zoo half: the 260/276 version check,
 clip selection, renaming, and `drop_floats`.
 
+## 4b. The Aardvark is now a fur-bearing, dinosaur-staged deco
+
+Shipped after §4, on the same branch. Two changes: the asset OVL moved to
+`Dinosaurs/Land/Aardvark/Female/` (which is how every working animated mod stages
+it, and how later PZ ports will be), and the PZ fur is **rendered** instead of
+dropped. Neither is game-verified yet — the in-game test is the user's to run.
+
+### JWE3 draws one material per mesh; PZ shares a mesh between two
+
+Vanilla Pyroraptor is 20 meshes / 4 materials / 20 objects with **zero** meshes
+carrying more than one material. The PZ Aardvark is 15 / 5 / 17 — meshes 1 and 4
+each carry `Fur` AND `Fur_Shell`, and the surplus objects *are* that sharing.
+`core/pz.deshare_meshes` gives every object its own slot. Blender cannot express
+the shared form either (its exporter reads `b_me.materials[0]` and never iterates
+slots), so this is the only representable shape, not a workaround.
+
+### A fur shell is THREE replicated meshes — and the fields are on TriChunk
+
+Measured on Pyroraptor_Female and Therizinosaurus_Female:
+
+| material | `shell_index` / `shell_count` |
+| --- | --- |
+| `_Fur`, `_Feathers`, `_Fur_Fin` | 0 / 0 |
+| `_Fur_Shell` | **three meshes**: 0/3, 1/3, 2/3 |
+
+Same geometry, same chunk count, only the index differs. Both species' shell FGMs
+set `pDinosaurFur_OverrideShellCount = -1` — "use the mesh's count" — so **the
+layer count is geometry**, and the shader gets its displacement from
+`shell_index / shell_count`. One mesh at 0/1 renders a single layer flat against
+the skin: fur with no volume. `core/pz.replicate_shells` triples each shell object
+and recomputes the LOD object ranges, because a LOD is a contiguous *range* of
+objects.
+
+**These two fields do not exist on a `ChunkedMesh`.** `ms2.xml:632-633` declares
+them on `TriChunk`; `ChunkedMesh.tris`'s setter copies a runtime attribute onto
+every chunk on the way in. A probe reading `mesh.shell_count` off a reloaded mesh
+gets the default and can never disagree with anything — which is exactly how this
+was first "measured" as 0 and ruled correct while the output carried 1 everywhere.
+`ChunkedMesh.read_verts` hardcodes `fur_length = 0.0` the same way.
+
+Do **not** feed the layer count into `_rechunk`: it reads `shell_count > 1` to pick
+cobra's 8-triangle shell chunks over 60, and vanilla's own shells measure mean
+60.5 / max 64 per chunk. The 8 is a Blender-exporter heuristic ("to avoid
+flickering") that vanilla contradicts.
+
+### Cross-OVL texture references DO resolve, when the package is declared
+
+The general rule is that textures do not resolve across OVL boundaries — but a
+DECLARED asset package is the exception. Vanilla `pyroraptor_fur_shell.fgm` carries
+`UnknownHash_1235537169.tex`, and `djb2("shell.pshellmap") == 1235537169`: it
+resolves a texture living in `DinosaurFur.ovl`. So the three fur FGMs keep
+`shell.pshellmap` and `fin.pfinalphatexture` pointing into that package and reuse
+JWE3's own cards, rather than shipping converted PZ ones. Round-tripping our packed
+OVL brings both back as those same hashes, which is as close to proof as offline
+gets.
+
+`materials.write_fur_fgm` therefore has a *keep* list, and — unlike `write_fgm` —
+it needs a required-slot guard more, not less: in the DinosaurFur templates the
+base slots are `FgmDtype.RGBA` **constants** with no dependency, so an unmappable
+PZ slot leaves the template's flat grey rather than a dangling pointer. Nothing is
+missing from the OVL and nothing is logged; the fur just ships grey.
+
+### The prefab base: one prefab doing two jobs must root on `BaseSimpleScenery`
+
+VLAD **splits** the roles — `VLAD_AcrocanthosaurusFemale` is `BaseSimpleScenery`
+with `AssetPackages` + `HitcheckModel` Properties and is the placeable one;
+`..._Visual` is `BLDG_StaticModel` with the component stack and no HitcheckModel,
+reached through VLAD's own `VLAD_DinoSkinController.VisualPrefab`. Copying the
+visual's base onto a single placeable prefab while keeping an untyped
+`HitcheckModel` Property is the combination the game rejected with `Error
+compiling prefab`, and it shipped to the live install for several hours before the
+review caught it. `BaseSimpleScenery` declares both Properties; the packages go in
+the `AssetPackages` **Property**, which is game-verified for this mod.
+
+The CLAUDE.md note that a non-dinosaur base must list `LandDinosaurCommon` /
+`SwatchLibrary` / `DinosaurFur` itself is about WHICH packages are needed, not
+about the mechanism that loads them.
+
+### Two offline gates worth keeping
+
+- **Every material the `.ms2` names must have a matching packed FGM entry.** The
+  existing census only proved the reverse — that each FGM we *meant* to ship
+  landed. A name the model asks for and the OVL lacks resolves to nothing
+  silently, the same class as a wrong `ModelName`. Two materials were in that
+  state (PZ's capitalisation against lowercase packed entries) the moment the fur
+  stopped being dropped.
+- **Print the de-share and shell-layer counts.** Both passes are silent when they
+  *don't* run — the OVL saves and collects either way.
+
 ### Next
 
 **Nothing here is blocked.** The live install is the working build; the one open
 question is parked deliberately, not left dangling.
 
 State as of 2026-09-26:
+
+- **VLAardvark's fur build is installed and offline-verified but NOT game-tested.**
+  21 meshes / 92,043 tris, 5 materials all resolving, shell at 0/3 1/3 2/3 per LOD,
+  all four OVLs collect. Place a PZ Aardvark and check it appears, animates and has
+  visible fur. If the fur is wrong, the escalation order is in the spec's Open
+  risks; if the part never appears in the browser, suspect the prefab, not the fur.
 
 - **Installed and game-verified**: VLAardvark ships **38 clips, self-contained
   ACL**, 3,074,542 B, no `.ovs.anim_*` streams. Rebuild it with
@@ -520,6 +615,20 @@ positives here (block-size gate, rotation-error gate, `find_mask` without
 `expect_pop`), and one script printed a hardcoded conclusion that contradicted
 its own number. Before reporting a failure, control it: stash the change and
 re-run.
+
+**A passing assertion is not evidence the field exists.** The §4b shell ruling
+asserted `mesh.shell_count == 0` and `mesh.fur_length == 0.0` against a struct that
+declares neither, so both read defaults, both passed, and the output meanwhile
+carried 1 on every mesh. Adding `read_bytes`/`read_editable` fixed an earlier
+apparatus bug on the very same probe and hid this one behind it. **Before trusting
+a measurement, grep the schema for the field name** — `ms2.xml` puts
+`shell_count` on `TriChunk`, one struct away from where it was being read. A test
+that cannot fail is worse than no test: it launders a guess into a recorded fact.
+
+**Ask what the reference mod does with BOTH halves.** The §4b prefab regression
+came from copying `VLAD_..._Visual`'s base onto a prefab that also had to be
+placeable. VLAD ships three prefabs; reading one of them answered the question
+confidently and wrongly.
 
 **`bash-heredoc-backslashes` is still real.** Use Write/Edit for anything
 containing a backslash.
