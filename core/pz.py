@@ -74,20 +74,43 @@ def _wrappers(model):
     return pairs
 
 
-def _capture(mesh, model_info):
-    """Lift everything set_verts will need, while the PZ mesh is still readable."""
+def _capture(mesh, model_info, dynamic_id: int = -1):
+    """Lift everything set_verts will need, while the PZ mesh is still readable.
+
+    `vertex_bone` follows the Blender exporter's rule exactly
+    (`export_weights`): a vertex names a bone ONLY when it has exactly one
+    non-zero weight; a blended vertex is DYNAMIC.  An earlier version used
+    `bone_indices[:, 0]`, which handed a real bone to blended vertices too, so
+    faces that should have been dynamic were chunked as rigidly bone-attached
+    and lost their blend - our Aardvark body came out 100 static / 17 weighted
+    where vanilla Pyroraptor is roughly 138/168.
+
+    Weights are sorted strongest-first and truncated to 4, as the exporter does.
+    """
     import numpy as np
     bone_indices = np.asarray(mesh.bone_indices)
     bone_weights = np.asarray(mesh.bone_weights)
     weights = []
+    vertex_bone = []
     for v in range(int(mesh.vertex_count)):
         pairs = [(int(b), float(w))
                  for b, w in zip(bone_indices[v], bone_weights[v]) if w > 0.0]
-        # A vertex with no positive weight still has to name a bone.
-        weights.append(pairs or [(int(bone_indices[v][0]), 1.0)])
+        pairs.sort(key=lambda pair: pair[1], reverse=True)
+        del pairs[4:]
+        if not pairs:
+            # A vertex with no positive weight still has to name a bone; treat
+            # the repair as a rigid single influence.
+            pairs = [(int(bone_indices[v][0]), 1.0)]
+        weights.append(pairs)
+        vertex_bone.append(pairs[0][0] if len(pairs) == 1 else dynamic_id)
     return {
         "count": int(mesh.vertex_count),
-        "faces": np.asarray(mesh.tri_indices).reshape(-1, 3),
+        # Winding: read RAW indices but flip them, because `mesh.tris = ...`
+        # flips again on the way in (both the getter and the setter reverse each
+        # tri "to account for the flipped normals from mirroring in blender").
+        # Feeding raw tris to the setter reverses them exactly once, which
+        # inverts every normal in the model - game-observed 2026-09-26.
+        "faces": np.flip(np.asarray(mesh.tri_indices).reshape(-1, 3), axis=-1),
         "vertices": np.asarray(mesh.vertices),
         "normals": np.asarray(mesh.normals),
         "normals_custom": np.asarray(mesh.normals_custom),
@@ -100,7 +123,7 @@ def _capture(mesh, model_info):
         "lod_keys": np.asarray(mesh.lod_keys),
         "center_keys": np.asarray(mesh.center_keys),
         "weights": weights,
-        "vertex_bone": bone_indices[:, 0],
+        "vertex_bone": vertex_bone,
         "shell_count": int(mesh.shell_count),
         "rigged": bool(len(mesh.bone_indices)),
         # PZ keeps these on the ModelInfo; JWE3 wants them on the mesh, which is
@@ -118,6 +141,10 @@ def _group_faces(data, api):
     A face whose vertices all share one bone becomes a static chunk for that
     bone; a face spanning several becomes dynamic.  Small static chunks are
     folded into the dynamic one, which is what the exporter does.
+
+    `data["vertex_bone"]` already encodes the exporter's rule - a vertex names a
+    bone only when it has exactly one non-zero weight, otherwise DYNAMIC - so a
+    face is static only when all three vertices are rigid on the SAME bone.
     """
     groups: dict[int, list] = {}
     for face in data["faces"]:
@@ -166,6 +193,218 @@ def _rechunk(data, api):
     return out_tris, out_verts
 
 
+def plan_filter(model_info, drop: set[str]) -> dict:
+    """Work out what survives dropping some materials, WITHOUT touching anything.
+
+    Used for PZ fur, though NOT because JWE3 cannot do fur - it can.  Measured
+    2026-09-26 off Pyroraptor: JWE3 ships `DinosaurFur_Vanilla_Shell`,
+    `_Fin` and `_BaseLayered`, a near one-to-one match for PZ's `FurShell`,
+    `FurFin` and `FurBase`.  What does not carry over is the TEXTURE contract -
+    the two shaders share only `pShellMap` - so fur needs its FGMs re-authored,
+    and dropping it is a way to defer that, not a limitation of the engine.
+
+    A material is referenced by an *object*, an object names a mesh, and a LOD is
+    a contiguous RANGE of objects, so dropping a material touches all four arrays
+    and their counts.  A LOD left with no objects is removed: the Aardvark's last
+    LOD is fur-only.
+
+    Planning is separate from applying because the caller has to read the geometry
+    off the ORIGINAL mesh array before it is resized.
+    """
+    lowered = {name.casefold() for name in drop}
+    materials = list(model_info.model.materials)
+    keep_material = [i for i, m in enumerate(materials)
+                     if m.name.casefold() not in lowered]
+    if not keep_material:
+        raise ConversionError("dropping %s would leave no materials" % sorted(drop))
+
+    objects = list(model_info.model.objects)
+    keep_flags = [int(o.material_index) in keep_material for o in objects]
+    material_map = {old: new for new, old in enumerate(keep_material)}
+
+    kept_meshes: list[int] = []
+    kept_objects: list[tuple[int, int]] = []
+    for o, keep in zip(objects, keep_flags):
+        if not keep:
+            continue
+        mesh_index = int(o.mesh_index)
+        if mesh_index not in kept_meshes:       # mesh order follows first use
+            kept_meshes.append(mesh_index)
+        kept_objects.append((material_map[int(o.material_index)], mesh_index))
+    # Second pass now that the mesh order is settled.
+    mesh_map = {old: new for new, old in enumerate(kept_meshes)}
+    kept_objects = [(m, mesh_map[mesh]) for m, mesh in kept_objects]
+
+    lods = list(model_info.model.lods)
+    kept_lods, cursor = [], 0
+    for lod in lods:
+        first, last = int(lod.first_object_index), int(lod.last_object_index)
+        survivors = sum(1 for i in range(first, last) if keep_flags[i])
+        if not survivors:
+            continue
+        kept_lods.append({
+            "distance": float(lod.distance),
+            "stream_index": int(lod.stream_index),
+            "bone_index": int(lod.bone_index),
+            "first_object_index": cursor,
+            "last_object_index": cursor + survivors,
+        })
+        cursor += survivors
+
+    return {
+        "materials": [(materials[i].name, int(materials[i].blend_mode))
+                      for i in keep_material],
+        "objects": kept_objects,
+        "meshes": kept_meshes,
+        "lods": kept_lods,
+        "dropped_materials": len(materials) - len(keep_material),
+        "dropped_objects": len(objects) - len(kept_objects),
+        "dropped_lods": len(lods) - len(kept_lods),
+        "dropped_meshes": len(model_info.model.meshes) - len(kept_meshes),
+    }
+
+
+def dedupe_materials(model_info) -> int:
+    """Collapse materials that share a name into one entry, remapping objects.
+
+    **JWE3 draws one material per mesh**, and renaming several PZ materials onto
+    a single JWE3 one leaves several identical entries behind - the Aardvark
+    ended up with two separate `rocks_desert` slots.  Vanilla never does this:
+    the Thylacine's two materials have two distinct names.
+
+    Returns how many entries were removed.
+    """
+    model = model_info.model
+    materials = [(m.name, int(m.blend_mode)) for m in model.materials]
+    unique: list = []
+    remap: dict = {}
+    for index, entry in enumerate(materials):
+        key = (entry[0].casefold(), entry[1])
+        for position, kept in enumerate(unique):
+            if (kept[0].casefold(), kept[1]) == key:
+                remap[index] = position
+                break
+        else:
+            remap[index] = len(unique)
+            unique.append(entry)
+    if len(unique) == len(materials):
+        return 0
+
+    objects = [(remap[int(o.material_index)], int(o.mesh_index))
+               for o in model.objects]
+    model_info.num_materials = len(unique)
+    model.reset_field("materials")
+    for slot, (name, blend_mode) in zip(model.materials, unique):
+        slot.name = name
+        slot.blend_mode = blend_mode
+    for slot, (material_index, mesh_index) in zip(model.objects, objects):
+        slot.material_index = material_index
+        slot.mesh_index = mesh_index
+    return len(materials) - len(unique)
+
+
+def apply_filter(model_info, plan: dict) -> None:
+    """Resize the model's arrays to the plan and write the scalars back.
+
+    Assigning a plain Python list looks like it works and then fails on SAVE,
+    because cobra's writer needs its own Array type (`.arg`, `.dtype`).  The
+    supported route is: set the count, reset_field to get a fresh array of that
+    length, then repopulate.
+    """
+    model = model_info.model
+    model_info.num_materials = len(plan["materials"])
+    model_info.num_objects = len(plan["objects"])
+    model_info.num_meshes = len(plan["meshes"])
+    model_info.num_lods = len(plan["lods"])
+    if hasattr(model_info, "num_lods_2"):
+        model_info.num_lods_2 = len(plan["lods"])
+
+    for field in ("materials", "objects", "lods", "meshes"):
+        model.reset_field(field)
+
+    for slot, (name, blend_mode) in zip(model.materials, plan["materials"]):
+        slot.name = name
+        slot.blend_mode = blend_mode
+    for slot, (material_index, mesh_index) in zip(model.objects, plan["objects"]):
+        slot.material_index = material_index
+        slot.mesh_index = mesh_index
+    for slot, values in zip(model.lods, plan["lods"]):
+        for key, value in values.items():
+            setattr(slot, key, value)
+
+
+# PZ's physics surfaces are named for animals; JWE3's enum has no such members,
+# and an unknown member is not tolerated - cobra's importer raises
+# `enum "Animal" not found in (...)` on the FIRST collider and abandons the rest,
+# so 37 of 38 capsules silently vanish.  Values measured off vanilla Pyroraptor,
+# which is the closest JWE3 analogue to a quadruped animal rig.
+SURFACE_MAP = {"Animal": "DinosaurLimb"}
+CLASSIFICATION_MAP = {"Animal": "Dinosaur"}
+
+
+def retarget_colliders(model) -> dict:
+    """Rename PZ-only collider enum members to their JWE3 equivalents."""
+    changed = {"surface": 0, "classification": 0}
+    seen = set()
+    for info in model.models_reader.bone_infos:
+        if info is None or id(info) in seen:
+            continue
+        seen.add(id(info))
+        for joint_info in list(info.joints.joint_infos):
+            for hitcheck in list(getattr(joint_info, "hitchecks", []) or []):
+                surface = SURFACE_MAP.get(str(hitcheck.surface_name))
+                if surface:
+                    hitcheck.surface_name = surface
+                    changed["surface"] += 1
+                classification = CLASSIFICATION_MAP.get(
+                    str(hitcheck.classification_name))
+                if classification:
+                    hitcheck.classification_name = classification
+                    changed["classification"] += 1
+    return changed
+
+
+def relink_model(model_info) -> None:
+    """Rebuild the runtime links `save` relies on.
+
+    cobra normally makes these in `lookup_material()` while reading, but
+    `reset_field` drops them, and `update_buffer_2_bytes` then dies on
+    `lod.objects`.  Done by hand rather than by calling `lookup_material`,
+    because that also rewrites `material.name` from `name_index` and would
+    undo any rename.
+
+    Must run AFTER the meshes are rebuilt - an object needs a real mesh to link.
+    """
+    model = model_info.model
+    for obj in model.objects:
+        obj.mesh = model.meshes[int(obj.mesh_index)].mesh
+        obj.material = model.materials[int(obj.material_index)]
+    for lod in model.lods:
+        lod.objects = model.objects[int(lod.first_object_index):
+                                    int(lod.last_object_index)]
+    # Every mesh must also carry the index of the LOD that owns it.  PZ keeps the
+    # ranges on `model.lods`, and cobra's Blender exporter sets `mesh.lod_index`
+    # from them (export_ms2.py: `wrapper.mesh.lod_index = lod_i`), but a rebuild
+    # that never assigns it leaves every mesh at 0 - so the game draws ALL LODs at
+    # once, stacked.  The lower-detail Skin meshes then overlay the LOD0 body and
+    # the model renders with that material's atlas (mouth, teeth, tongue) on the
+    # fur.  Game-observed on the PZ Aardvark 2026-09-26: 13 meshes all at lod 0,
+    # against 0,0,0,1,1,1,2,2,3,3,4,4,5 in a working Blender round trip.
+    for lod_index, lod in enumerate(model.lods):
+        for obj in lod.objects:
+            obj.mesh.lod_index = lod_index
+    # JWE3 binds the material PER CHUNK, not per object: every tri_chunk carries
+    # its own material_index, and that is what the renderer uses.  The chunker
+    # leaves them all at 0, so a mesh whose object points at material 1 still
+    # draws with material 0 - the fur body renders with the Skin atlas (mouth,
+    # teeth, tongue) on it.  Game-observed on the PZ Aardvark 2026-09-26: our fur
+    # chunks held material_index 0 where a working Blender round trip held 1.
+    for obj in model.objects:
+        material_index = int(obj.material_index)
+        for chunk in obj.mesh.tri_chunks:
+            chunk.material_index = material_index
+
+
 def inspect(path: str, cobra_dir: str | None = None) -> dict:
     """Version, counts and the rig, without converting."""
     api = _cobra(cobra_dir)
@@ -194,8 +433,26 @@ def inspect(path: str, cobra_dir: str | None = None) -> dict:
     }
 
 
-def convert(source: str, destination: str, cobra_dir: str | None = None) -> dict:
-    """Transcode one PZ model.  Returns a report; raises on failure."""
+def convert(source: str, destination: str, cobra_dir: str | None = None,
+            drop_materials: set[str] | None = None,
+            material_renames: dict[str, str] | None = None,
+            model_name: str | None = None) -> dict:
+    """Transcode one PZ model.  Returns a report; raises on failure.
+
+    `drop_materials` removes everything drawn with those materials - use it for
+    PZ fur, whose textures do not map onto JWE3's fur shaders unchanged.
+    `material_renames` points the survivors at materials that exist on the JWE3
+    side; without either, the output keeps PZ material names that nothing in JWE3
+    can resolve.
+
+    `model_name` renames the ms2's `mdl_2_names` entry, and **a scenery mod almost
+    always needs it.**  That name becomes the `<name>.mdl2` entry when the ms2 is
+    packed, and `.mdl2` is what a prefab's `Model.ModelName` and `HitcheckModel`
+    actually resolve against.  Leave it alone and the package ships
+    `aardvark_female.mdl2` while the prefab asks for `VLAardvark`, so the model
+    silently does not render AND has no hitcheck - one cause, two symptoms, and
+    nothing is logged.
+    """
     api = _cobra(cobra_dir)
     import numpy as np
 
@@ -206,8 +463,55 @@ def convert(source: str, destination: str, cobra_dir: str | None = None) -> dict
             "expected a Planet Zoo MS2 v%d, got v%s: %s"
             % (SOURCE_VERSION, model.context.version, source))
 
+    # Plan the filter, capture geometry off the ORIGINAL arrays, then resize.
+    # That order matters: apply_filter calls reset_field, which replaces the mesh
+    # wrappers with empty ones, so anything read afterwards would be gone.
+    filtered = {"dropped_materials": 0, "dropped_objects": 0,
+                "dropped_lods": 0, "dropped_meshes": 0}
+    plans = {}
+    if drop_materials:
+        for model_info in model.model_infos:
+            plan = plan_filter(model_info, set(drop_materials))
+            plans[id(model_info)] = plan
+            for key in filtered:
+                filtered[key] += plan[key]
+
+    captured = []
+    owners = []
+    for model_info in model.model_infos:
+        plan = plans.get(id(model_info))
+        wrappers = list(model_info.model.meshes)
+        chosen = ([wrappers[i] for i in plan["meshes"]] if plan else wrappers)
+        for wrapper in chosen:
+            captured.append(_capture(wrapper.mesh, model_info,
+                                     dynamic_id=api["DYNAMIC_ID"]))
+            owners.append(model_info)
+
+    for model_info in model.model_infos:
+        plan = plans.get(id(model_info))
+        if plan:
+            apply_filter(model_info, plan)
+
+    renamed = 0
+    merged = 0
+    if material_renames:
+        lowered = {k.casefold(): v for k, v in material_renames.items()}
+        for model_info in model.model_infos:
+            for material in model_info.model.materials:
+                replacement = lowered.get(material.name.casefold())
+                if replacement:
+                    material.name = replacement
+                    renamed += 1
+        # Renaming several materials onto one JWE3 material leaves duplicate
+        # entries; JWE3 expects one material per mesh and no redundant slots.
+        for model_info in model.model_infos:
+            merged += dedupe_materials(model_info)
+
     pairs = _wrappers(model)
-    captured = [_capture(w.mesh, mi) for w, mi in pairs]
+    if len(pairs) != len(captured):
+        raise ConversionError(
+            "filter left %d mesh slots but %d were captured"
+            % (len(pairs), len(captured)))
     expected_tris = [len(d["faces"]) for d in captured]
     source_bounds = _bounds([d["vertices"] for d in captured])
 
@@ -263,12 +567,35 @@ def convert(source: str, destination: str, cobra_dir: str | None = None) -> dict
         mesh.tri_indices = np.concatenate(
             [np.asarray(c.tri_indices) for c in mesh.tri_chunks])
 
+    # Relink only now that every mesh exists; save() recomputes the LOD vertex
+    # and triangle totals from these links.
+    for model_info in model.model_infos:
+        relink_model(model_info)
+
+    colliders = retarget_colliders(model)
+
+    renamed_model = None
+    if model_name:
+        if len(model.model_infos) != 1:
+            raise ConversionError(
+                "model_name needs exactly one model, got %d" % len(model.model_infos))
+        # Assign ModelInfo.name, NOT mdl_2_names: save() calls update_names(),
+        # which rebuilds mdl_2_names from model_info.name and would discard a
+        # direct assignment.
+        renamed_model = (str(model.model_infos[0].name), model_name)
+        model.model_infos[0].name = model_name
+
     os.makedirs(os.path.dirname(os.path.abspath(destination)), exist_ok=True)
     model.save(destination)
 
-    report = verify(destination, expected_tris, source_bounds, cobra_dir)
+    report = verify(destination, expected_tris, source_bounds, cobra_dir,
+                    expect_model_name=model_name)
     report.update({"widened_parents": widened, "chunks": chunks,
+                   "renamed_materials": renamed, "merged_materials": merged,
+                   "colliders": colliders,
+                   "model_name": renamed_model,
                    "source_vertices": sum(d["count"] for d in captured)})
+    report.update(filtered)
     return report
 
 
@@ -279,7 +606,8 @@ def _bounds(arrays):
 
 
 def verify(destination: str, expected_tris: list[int], source_bounds,
-           cobra_dir: str | None = None, tolerance: float = 0.01) -> dict:
+           cobra_dir: str | None = None, tolerance: float = 0.01,
+           expect_model_name: str | None = None) -> dict:
     """Re-read what was written and prove the geometry survived.
 
     Vertex counts legitimately grow, so they cannot be asserted.  What must hold
@@ -314,6 +642,21 @@ def verify(destination: str, expected_tris: list[int], source_bounds,
             "bounding box moved: %s/%s -> %s/%s: %s"
             % (source_bounds[0], source_bounds[1], low, high, destination))
 
+    stale_enums = set()
+    for info in check.models_reader.bone_infos:
+        if info is None:
+            continue
+        for joint_info in list(info.joints.joint_infos):
+            for hitcheck in list(getattr(joint_info, "hitchecks", []) or []):
+                if str(hitcheck.surface_name) in SURFACE_MAP:
+                    stale_enums.add(str(hitcheck.surface_name))
+                if str(hitcheck.classification_name) in CLASSIFICATION_MAP:
+                    stale_enums.add(str(hitcheck.classification_name))
+    if stale_enums:
+        raise ConversionError(
+            "PZ-only collider enum(s) %s survived; JWE3 rejects the first one and "
+            "drops every remaining collider: %s" % (sorted(stale_enums), destination))
+
     for info in check.models_reader.bone_infos:
         if info is None:
             continue
@@ -323,6 +666,13 @@ def verify(destination: str, expected_tris: list[int], source_bounds,
                 "kept the v50 root sentinel 255 at bone(s) %s, which JWE3 reads "
                 "as bone index 255: %s" % (stale, destination))
 
+    if expect_model_name is not None:
+        got = [str(n) for n in check.mdl_2_names]
+        if got != [expect_model_name]:
+            raise ConversionError(
+                "mdl2 name is %s, not %r - the packed .mdl2 would not match the "
+                "prefab's ModelName: %s" % (got, expect_model_name, destination))
+
     return {"version": check.context.version, "meshes": len(meshes),
-            "tris": sum(tris),
+            "tris": sum(tris), "mdl2": [str(n) for n in check.mdl_2_names],
             "vertices": sum(int(m.vertex_count) for m in meshes)}
