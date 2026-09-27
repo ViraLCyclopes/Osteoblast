@@ -545,6 +545,35 @@ about the mechanism that loads them.
 - **Print the de-share and shell-layer counts.** Both passes are silent when they
   *don't* run — the OVL saves and collects either way.
 
+### Fur status, and where the open work is
+
+Game-verified since: placement, animation, the fur BODY with correct colour and
+directional shading, the shell layered three deep as vanilla, vanilla texture
+structure, and Blender import on 4.5 and 5.2.
+
+Still open: the **fin cards** render coloured and cut out but read as a ring of
+flat quads round the limbs. The state, the full card/tiling matrix and the four
+questions to put to the shader are in
+**`JWE3 Ports/VLAardvark/FIN_HANDOFF.md`** - read that before touching fur again.
+Short version: tuning has hit diminishing returns and the next step is
+disassembling `DinosaurFur_Vanilla_Fin`, because the one thing that would explain
+everything (does it sample the fin card's RGB as well as its alpha?) cannot be
+answered by looking at the model.
+
+Two converter findings from that work, both now gated by tests here:
+
+- **PZ ships degenerate triangles** - 8.2% of the Aardvark's fin, zero on any
+  other PZ mesh and zero on vanilla JWE3 fins. They gave the mesh 1,305
+  self-edges and non-manifold edges up to 8 faces deep, which hung Blender 5.2
+  for minutes entering Edit Mode while vanilla's LARGER fin entered in 0.11s.
+  `_drop_degenerate` removes them.
+- **Chunk packing**: cobra's chunker cannot cross an island boundary, so fur fin
+  cards became one 2-triangle chunk each - 7,786 chunks at median 4 against
+  vanilla's ~2,900 at median 45. `_pack_islands` / `_pack_buckets` fix it.
+
+VLAardvark is now its own git repo (it was unversioned); only the two .py sources
+are tracked.
+
 ### Next
 
 **Nothing here is blocked.** The live install is the working build; the one open
