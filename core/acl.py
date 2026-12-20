@@ -59,6 +59,8 @@ def transcode(cobra_dir, src, dst, species, ms2, keep=None, sep=dtype0.DECO_SEP,
     manis = ManisFile()
     manis.load(src)
     got = (manis.context.version, manis.context.mani_version)
+    if getattr(manis.context, "pz2_manis_layout", False):
+        raise ValueError("PZ2 input needs resident output. Run without --ms2.")
     if got != dtype0.PZ_VERSION:
         raise ValueError(f"{os.path.basename(src)} is manis {got[0]}/{got[1]}, "
                          f"expected Planet Zoo {dtype0.PZ_VERSION[0]}/"

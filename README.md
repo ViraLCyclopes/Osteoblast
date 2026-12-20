@@ -1,8 +1,49 @@
 # Osteoblast
 
-Converts a **JWE2** (MS2 **v52**) or **Planet Zoo** (**v50**) model into a JWE3
-one (**v55**, as cobra-tools counts it — see below, because that is not the
-number the game ships).
+Osteoblast converts JWE2 (v52), Planet Zoo (v50) and Planet Zoo 2
+(local Cobra v56) models to JWE3 (v55). Use a Cobra checkout with PZ2
+MS2 and MANIS support and the matching ACL decoder. Select the checkout in
+Settings. The game files and decoder are not bundled.
+
+## Planet Zoo workflows
+
+Run `python gui.py` to scan models. Scanning a single PZ1 file lets you pick
+the rigged model from a list of posed copies. Animation conversion uses the CLI.
+
+For PZ1 exhibit animals, preserve the straight bind mesh and the original
+bone order. Use the animation to produce the pose. For example, from a folder
+containing the extracted files, adjust these paths as needed.
+
+```
+python convert.py run yellow_anaconda_models.ms2 --source-model yellow_anaconda -o out
+python anim.py exhibit yellow_anaconda_idles.banisete6de0c4a.banis --rig yellow_anaconda_models.ms2 --source-model yellow_anaconda --species mypack_snake -o out/mypack_snake.manis
+```
+
+Use `--clips pose_03_breathingloop pose_03_flourish` for just the familiar
+coil. The MiniExhibitPack version of this workflow is game-verified for
+Bavarioboa. A static model's LOD bone limit can be too small for an animated
+mesh, so verification checks weighted indices against every LOD.
+
+For PZ2, extract with the Planet Zoo 2 game profile. Raw v54 files are
+ambiguous. A supported checkout labels extracted models v56.
+
+```
+python convert.py run ostrich_common_f_models.ms2 -o out
+python anim.py inspect extracted -v
+python anim.py run extracted --species mypack_ostrich -o out
+```
+
+PZ2 uses ACL and 256-byte ManiInfo records. The default writer rebuilds
+resident JWE3 304-byte records and omits stripped sub-tracks so the rig can
+supply their defaults. Use the same skeleton. The PZ1 compressed-output
+option `--ms2` does not accept PZ2. Scale channels and PZ2 foliage are
+unsupported. Mesh conversion preserves shell layers. Materials, shaders,
+prefabs and archive packing remain separate steps.
+
+Tool-verified with the female common ostrich (35 meshes, 118 bones and 181
+clips in seven bundles). Playback in JWE3 is unverified. The loop seam count
+compares the last and first quaternion signs even for one-shot clips.
+Review any clip you intend to repeat in game.
 
 An *osteoblast* is the cell that lays down new bone on an existing scaffold.
 This lays down a JWE3 skeleton on geometry from another Cobra game.
@@ -27,7 +68,7 @@ Indominus Rex Paddock buildings ship with 55 in all four ms2 files and render an
 place correctly. Measured 2026-09-25: vanilla `GST_PhotoPoint` and
 `OPS_RangerPost` report 54, the installed Indominus paddock reports 55.
 
-## Two sources, two different jobs
+## JWE2 and PZ1 conversion details
 
 **JWE2 → JWE3 is a field rewrite.** Both store geometry in a `ChunkedMesh`, so
 the conversion edits version-dependent fields in place.
@@ -137,7 +178,7 @@ has not been exercised over a broad range of JWE2 models.
 Aardvark (15 meshes, 143 bones) the output re-reads as v55 `ChunkedMesh` with all
 15 per-mesh triangle counts identical and the bounding box unmoved to 4 decimal
 places. That proves the geometry survived the rebuild; it does not prove the game
-renders it. Nothing has been loaded in JWE3 yet.
+renders it. See the exhibit workflow above for subsequent in-game tests.
 
 **Animations are in scope after all**, and this is a transcode, not a version
 bump: PZ (260/276) uses Frontier's own segmented quantiser, JWE3 (262/282) uses

@@ -1,4 +1,4 @@
-"""Convert JWE2 MS2 models to JWE3, with a look before you leap.
+"""Convert JWE2, PZ1 and PZ2 MS2 models to JWE3, with a look before you leap.
 
     python gui.py
 
@@ -16,7 +16,7 @@ from tkinter import filedialog, messagebox, ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from convert import gather  # noqa: E402
+from convert import backend_for, gather  # noqa: E402
 from core import convert as core_convert  # noqa: E402
 from core.settings import SETTINGS  # noqa: E402
 
@@ -24,7 +24,7 @@ from core.settings import SETTINGS  # noqa: E402
 class App(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title("JWE2 to JWE3 MS2 Converter")
+        self.title("Osteoblast | JWE2, Planet Zoo & Planet Zoo 2 to JWE3")
         self.geometry("1000x600")
         self.files: list[str] = []
         self._build()
@@ -44,6 +44,9 @@ class App(tk.Tk):
         ttk.Entry(top, textvariable=self.output_var, width=74).grid(row=1, column=1, padx=4, pady=(4, 0))
         ttk.Button(top, text="Folder...", command=self.pick_output).grid(row=1, column=2, pady=(4, 0))
 
+        ttk.Label(top, text="PZ1 model").grid(row=2, column=0, sticky="w")
+        self.model_choice = ttk.Combobox(top, state="readonly", width=70)
+        self.model_choice.grid(row=2, column=1, padx=4, pady=4)
         actions = ttk.Frame(self, padding=(8, 0))
         actions.pack(fill="x")
         ttk.Button(actions, text="Scan", command=self.scan).pack(side="left")
@@ -116,7 +119,7 @@ class App(tk.Tk):
 
     # -- input -----------------------------------------------------------
     def pick_input_dir(self) -> None:
-        chosen = filedialog.askdirectory(title="Folder of JWE2 .ms2 models")
+        chosen = filedialog.askdirectory(title="Folder of source .ms2 models")
         if chosen:
             self.input_var.set(chosen)
 
@@ -137,6 +140,8 @@ class App(tk.Tk):
             messagebox.showwarning("Scan", "Pick an input file or folder first.")
             return
         self.tree.delete(*self.tree.get_children())
+        self.model_choice.configure(values=["All models"])
+        self.model_choice.current(0)
         self.files = gather(target)
         if not self.files:
             self.status.config(text="no .ms2 found")
@@ -153,12 +158,15 @@ class App(tk.Tk):
                 self.tree.insert("", "end", text=name,
                                  values=("?", "?", "?", "?", "unreadable: %s" % error))
                 continue
-            ready = info["version"] == core_convert.SOURCE_VERSION
+            label, backend = backend_for(info["version"])
+            if len(self.files) == 1 and label == "Planet Zoo":
+                self.model_choice.configure(values=["All models", *info["model_names"]])
+            ready = backend is not None
             convertible += ready
             self.tree.insert("", "end", text=name, values=(
                 info["version"], info["models"], info["stale_parents"],
                 info["bad_bounds"],
-                "ready" if ready else "not v%d - skipped" % core_convert.SOURCE_VERSION))
+                f"{label} ready" if ready else "unsupported - skipped"))
         self.status.config(text="%d of %d convertible" % (convertible, len(self.files)))
         self.convert_button.config(state="normal" if convertible else "disabled")
         SETTINGS.last_input = target
@@ -177,20 +185,24 @@ class App(tk.Tk):
         SETTINGS.last_output = output
         SETTINGS.save()
         self.convert_button.config(state="disabled")
-        threading.Thread(target=self._worker, args=(target, output), daemon=True).start()
+        model = self.model_choice.get() if self.model_choice.current() > 0 else None
+        threading.Thread(target=self._worker, args=(target, output, model), daemon=True).start()
 
-    def _worker(self, target: str, output: str) -> None:
+    def _worker(self, target: str, output: str, model: str | None) -> None:
         base = target if os.path.isdir(target) else os.path.dirname(target)
         done = failed = 0
         for item, path in zip(self.tree.get_children(), self.files):
             relative = os.path.relpath(path, base)
             try:
                 info = core_convert.inspect(path)
-                if info["version"] != core_convert.SOURCE_VERSION:
+                _, backend = backend_for(info["version"])
+                if backend is None:
                     continue
-                report = core_convert.convert(path, os.path.join(output, relative))
+                options = {"source_model": model} if model else {}
+                report = backend.convert(path, os.path.join(output, relative), **options)
                 message = ("converted - %d parent(s) fixed, %d bounds zeroed"
-                           % (report["fixed_parents"], report["zeroed_bounds"]))
+                           % (report.get("fixed_parents", report.get("widened_parents", 0)),
+                              report.get("zeroed_bounds", 0)))
                 done += 1
             except Exception as error:  # noqa: BLE001
                 message = "FAILED: %s" % error

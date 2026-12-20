@@ -753,7 +753,7 @@ def inspect(path: str, cobra_dir: str | None = None) -> dict:
 def convert(source: str, destination: str, cobra_dir: str | None = None,
             drop_materials: set[str] | None = None,
             material_renames: dict[str, str] | None = None,
-            model_name: str | None = None) -> dict:
+            model_name: str | None = None, source_model: str | None = None) -> dict:
     """Transcode one PZ model.  Returns a report; raises on failure.
 
     `drop_materials` removes everything drawn with those materials - use it for
@@ -779,6 +779,14 @@ def convert(source: str, destination: str, cobra_dir: str | None = None,
         raise ConversionError(
             "expected a Planet Zoo MS2 v%d, got v%s: %s"
             % (SOURCE_VERSION, model.context.version, source))
+
+    if source_model:
+        selected = [i for i in model.model_infos if i.name == source_model]
+        if len(selected) != 1:
+            raise ConversionError(f"Expected one {source_model!r}, found {len(selected)}")
+        model.model_infos[:] = selected
+        model.models_reader.bone_infos[:] = [selected[0].bone_info]
+        selected[0].increment_flag = 0
 
     # Plan the filter, capture geometry off the ORIGINAL arrays, then resize.
     # That order matters: apply_filter calls reset_field, which replaces the mesh
@@ -904,6 +912,8 @@ def convert(source: str, destination: str, cobra_dir: str | None = None,
         mesh.shell_index = shell_index
         mesh.mesh_format = api["MeshFormat"].SEPARATE
         mesh.material_effects = False
+        if not np.isfinite(data["pack_base"]) or data["pack_base"] <= 0:
+            raise ConversionError("Invalid vertex packing scale")
         mesh.pack_base = data["pack_base"]
         mesh.precision = data["precision"]
         mesh.tris = tris_chunks
@@ -989,6 +999,11 @@ def verify(destination: str, expected_tris: list[int], source_bounds,
         raise ConversionError(
             "bounding box moved: %s/%s -> %s/%s: %s"
             % (source_bounds[0], source_bounds[1], low, high, destination))
+
+    from .skin import check_skin
+    for info in check.model_infos:
+        if info.bone_info and len(info.bone_info.bones):
+            check_skin(info)
 
     stale_enums = set()
     for info in check.models_reader.bone_infos:

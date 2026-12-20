@@ -27,6 +27,7 @@ from core import pz as core_pz  # noqa: E402
 # NewMeshData and has to be re-chunked.  See core/pz.py.
 BACKENDS = {
     core_convert.SOURCE_VERSION: ("JWE2", core_convert),
+    56: ("Planet Zoo 2", core_convert),
     core_pz.SOURCE_VERSION: ("Planet Zoo", core_pz),
 }
 
@@ -110,7 +111,12 @@ def cmd_run(args) -> int:
                 print("  skip  %-46s v%s %s" % (relative[:46], version, why))
                 skipped += 1
                 continue
-            report = module.convert(path, destination)
+            options = {}
+            if args.source_model:
+                if module is not core_pz:
+                    raise ValueError("--source-model requires a Planet Zoo 1 file")
+                options["source_model"] = args.source_model
+            report = module.convert(path, destination, **options)
             if module is core_pz:
                 print("  ok    %-46s %-11s parents=%-3d chunks=%-6d tris=%d"
                       % (relative[:46], label, report["widened_parents"],
@@ -134,6 +140,7 @@ def main() -> int:
     inspect.add_argument("target")
     run = sub.add_parser("run", help="convert and verify")
     run.add_argument("target")
+    run.add_argument("--source-model", help="select one PZ1 rig by its exact model name")
     run.add_argument("-o", "--output", required=True)
     args = parser.parse_args()
     return {"inspect": cmd_inspect, "run": cmd_run}[args.command](args)

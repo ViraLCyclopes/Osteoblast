@@ -113,6 +113,7 @@ def inspect(path: str, cobra_dir: str | None = None) -> dict:
     return {
         "version": model.context.version,
         "models": len(model.model_infos),
+        "model_names": [i.name for i in model.model_infos],
         "meshes": len(meshes),
         "tris": sum(int(getattr(m, "tris_count", 0)) for m in meshes),
         "buffers": len(model.buffer_infos),
@@ -134,9 +135,12 @@ def convert(source: str, destination: str, cobra_dir: str | None = None,
     # would retain JWE2 buffer bytes behind a JWE3 header, which validates as an
     # archive but renders no custom geometry in JWE3.
     model.load(source, read_bytes=True, read_editable=True)
-    if model.context.version != SOURCE_VERSION:
+    from .skin import signature
+    pz2 = model.context.version == 56
+    fingerprint = signature(model) if pz2 else None
+    if not pz2 and model.context.version != SOURCE_VERSION:
         raise ConversionError(
-            "expected JWE2 MS2 v%d, got v%s: %s"
+            "expected JWE2 MS2 v%d or PZ2 v56, got v%s: %s"
             % (SOURCE_VERSION, model.context.version, source)
         )
 
@@ -160,6 +164,13 @@ def convert(source: str, destination: str, cobra_dir: str | None = None,
         if id(bone_info) in seen:
             continue
         seen.add(id(bone_info))
+        if pz2:
+            # v56 moves one of the leading zero words to the header tail.
+            if any(bone_info.zeros) or bone_info.zero_pz_2:
+                raise ConversionError("Unexpected nonzero PZ2 bone header padding")
+            bone_info.reset_field("zeros")
+            # v56 already has 16-bit parents and JWE3 enumeration/nibbles.
+            continue
         original = parent_lists[id(bone_info)]
         parents = [JWE3_NO_PARENT if v == JWE2_NO_PARENT else v for v in original]
         fixed_parents += sum(1 for a, b in zip(original, parents) if a != b)
@@ -187,6 +198,17 @@ def convert(source: str, destination: str, cobra_dir: str | None = None,
         for wrapper in model_info.model.meshes:
             mesh = wrapper.mesh
             expected_geometry.append((int(mesh.vertex_count), int(mesh.tris_count)))
+            if pz2:
+                # Keep packed geometry, shell layers and skin weights verbatim.
+                # The PZ2 weights word has an additional bit before has_weights.
+                for chunk in mesh.vert_chunks:
+                    flag = chunk.weights_flag
+                    if int(flag.mesh_format) > 3:
+                        raise ConversionError(f"Unsupported PZ2 mesh format {flag.mesh_format}")
+                    chunk.reset_field("weights_flag")
+                    for field in ("mesh_format", "material_effects", "has_weights", "bone_index"):
+                        setattr(chunk.weights_flag, field, getattr(flag, field))
+                continue
             for tri_chunk in mesh.tri_chunks:
                 tri_chunk.reset_field("bounds")
             for vert_chunk in mesh.vert_chunks:
@@ -206,7 +228,7 @@ def convert(source: str, destination: str, cobra_dir: str | None = None,
     os.makedirs(os.path.dirname(os.path.abspath(destination)), exist_ok=True)
     model.save(destination)
     report = verify(destination, expected_models, expected_buffers,
-                    expected_geometry, cobra_dir)
+                    expected_geometry, cobra_dir, fingerprint=fingerprint)
     report.update({"renamed_materials": renamed, "fixed_parents": fixed_parents,
                    "zeroed_bounds": zeroed_bounds})
     return report
@@ -214,7 +236,7 @@ def convert(source: str, destination: str, cobra_dir: str | None = None,
 
 def verify(destination: str, expected_models: int, expected_buffers: int,
            expected_geometry: list[tuple[int, int]],
-           cobra_dir: str | None = None) -> dict:
+           cobra_dir: str | None = None, *, fingerprint=None) -> dict:
     """Re-read what was written.  Both silent failures are checked here.
 
     A clean round trip is NOT evidence: cobra's importer accepts 255 and 65535
@@ -223,7 +245,14 @@ def verify(destination: str, expected_models: int, expected_buffers: int,
     """
     Ms2File = _ms2_class(cobra_dir)
     check = Ms2File()
-    check.load(destination, read_bytes=True)
+    pz2 = fingerprint is not None
+    check.load(destination, read_bytes=True, read_editable=pz2)
+    if pz2:
+        from .skin import check_skin, signature
+        if signature(check) != fingerprint:
+            raise ConversionError("PZ2 rig, geometry, skin or shell data changed")
+        for info in check.model_infos:
+            check_skin(info)
 
     if check.context.version != TARGET_VERSION:
         raise ConversionError("did not write v%d: %s" % (TARGET_VERSION, destination))
@@ -241,7 +270,7 @@ def verify(destination: str, expected_models: int, expected_buffers: int,
             continue
         seen.add(id(info))
         stale = [n for n, v in enumerate(info.parents) if int(v) == JWE2_NO_PARENT]
-        if stale:
+        if stale and not pz2:
             raise ConversionError(
                 "kept the JWE2 root sentinel 255 at bone(s) %s, which JWE3 reads "
                 "as bone index 255: %s" % (stale, destination)

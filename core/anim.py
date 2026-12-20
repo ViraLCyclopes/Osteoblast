@@ -165,6 +165,63 @@ def rename_clip(name, species, sep=DECO_SEP):
     return f"{species}{sep}{clip_stem(name)}"
 
 
+def live_channels(samples):
+    keep = ~np.isnan(samples).all(axis=(0, 2))
+    if not np.isfinite(samples[:, keep]).all():
+        raise ValueError("Incomplete ACL sub-track")
+    return keep
+
+
+def decode_pz2(manis, src):
+    """Expand ACL in file order before selecting clips. A scalar stream
+    immediately follows its transform stream, including on discarded clips.
+    """
+    from generated.formats.manis.acl import decode_file, normalize_frame_count
+    streams = iter(decode_file(str(src)))
+
+    def take(kind, count, mi):
+        stream = next(streams, None)
+        if stream is None or stream.track_type != kind or stream.track_count != count:
+            raise ValueError(f"{mi.name}: ACL stream type or track count mismatch")
+        return normalize_frame_count(stream.values, mi.frame_count,
+                                     resample=kind == 0, label=str(mi.name))
+
+    for mi in manis.mani_infos:
+        if mi.scl_bone_count:
+            raise ValueError(f"{mi.name}: scale channels require a scale-aware writer")
+        if not mi.dtype.compression:
+            continue
+        values = take(12, mi.target_bone_count, mi)
+        k = mi.keys
+        if mi.float_count:
+            k.floats = take(0, mi.float_count, mi)[:, :, 0]
+        mi.dtype.compression = mi.dtype.has_list = 0
+        for tag, block in (("ori", slice(0, 4)), ("pos", slice(4, 7))):
+            field = tag + "_bones"
+            indices = np.asarray(getattr(k, tag + "_channel_to_bone"), dtype=int)
+            samples = values[:, indices, block]
+            # ACL signals a stripped sub-track with all NaNs. Leaving the
+            # channel absent lets JWE3 substitute the underlying pose.
+            keep = live_channels(samples)
+            names = [n for n, live in zip(getattr(k, field + "_names"), keep) if live]
+            root = int(getattr(mi, "root_" + tag + "_bone"))
+            remap = {int(old): new for new, old in enumerate(np.flatnonzero(keep))}
+            setattr(mi, "root_" + tag + "_bone", remap.get(root, 255))
+            for suffix in ("", "_repeat", "_related"):
+                setattr(mi, tag + "_bone_count" + suffix, len(names))
+            for attr in (field, field + "_names", tag + "_channel_to_bone"):
+                k.reset_field(attr)
+            getattr(k, field + "_names")[:] = names
+            getattr(k, tag + "_channel_to_bone")[:] = indices[keep]
+            getattr(k, field)[:] = samples[:, keep]
+    if next(streams, None) is not None:
+        raise ValueError("Unconsumed PZ2 ACL streams")
+    manis.context.pz2_manis_layout = False
+    for mi in manis.mani_infos:
+        # Regenerate the JWE3 pointer slots (27 rather than 22).
+        mi.reset_field("pointers")
+
+
 def decode_bundle(manis, mani_info):
     """Decompress one clip and return its samples in TRACK space.
 
@@ -204,6 +261,8 @@ def decode_bundle(manis, mani_info):
     if flo_n:
         flo = np.asarray(k.floats, dtype=np.float32)
         scalars = flo.reshape(flo.shape[0], flo.shape[1], 1)
+    if not np.isfinite(samples).all() or (scalars is not None and not np.isfinite(scalars).all()):
+        raise ValueError(f"{mani_info.name}: non-finite animation samples")
     return samples, scalars
 
 
@@ -247,7 +306,9 @@ def transcode(cobra_dir, src, dst, species, keep=None, sep=DECO_SEP,
     manis = ManisFile()
     manis.load(src)
     got = (manis.context.version, manis.context.mani_version)
-    if got != PZ_VERSION:
+    if got == JWE3_VERSION and getattr(manis.context, "pz2_manis_layout", False):
+        decode_pz2(manis, src)
+    elif got != PZ_VERSION:
         raise ValueError(f"{os.path.basename(src)} is manis {got[0]}/{got[1]}, "
                          f"expected Planet Zoo {PZ_VERSION[0]}/{PZ_VERSION[1]}")
 
@@ -464,6 +525,10 @@ def verify(cobra_dir, src, dst, decoded, reporter=None):
             problems.append(f"{mi.name}: block is {int(k.io_size)} bytes, layout "
                             f"says {want} ({int(k.io_size) - want:+d}) - drift")
 
+        if not all(np.isfinite(a).all() for a in
+                   (samples, k.pos_bones, k.ori_bones, k.floats)):
+            problems.append(f"{mi.name}: non-finite animation sample")
+            continue
         pos = np.asarray(k.pos_bones, dtype=np.float64)
         ori = np.asarray(k.ori_bones, dtype=np.float64)
 

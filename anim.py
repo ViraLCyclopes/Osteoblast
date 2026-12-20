@@ -66,6 +66,8 @@ def cmd_inspect(args):
         ver = (m.context.version, m.context.mani_version)
         codec = {core_anim.PZ_VERSION: "PZ segmented quantiser",
                  core_anim.JWE3_VERSION: "JWE3 ACL"}.get(ver, "unknown")
+        if getattr(m.context, "pz2_manis_layout", False):
+            codec = "Planet Zoo 2 (256-byte ManiInfo)"
         src = os.path.getsize(path)
         est = 0
         scale_clips = 0
@@ -139,6 +141,14 @@ def cmd_run(args):
     return 0
 
 
+def cmd_exhibit(args):
+    from core import banis
+    count = banis.transcode(args.cobra or cobra_dir(), args.target, args.rig,
+                            args.output, args.species, args.source_model, args.clips)
+    print(f"Verified {count} exhibit clips in {args.output}")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -184,6 +194,15 @@ def main():
                    help="fraction moved to the lowest tier (ACL default 0.5); "
                         "see --medium. Only with --ms2")
     r.set_defaults(func=cmd_run)
+
+    exhibit = sub.add_parser("exhibit", help="convert PZ1 .banis using the original rig")
+    exhibit.add_argument("target")
+    exhibit.add_argument("--rig", required=True, help="source .ms2 file")
+    exhibit.add_argument("--source-model", help="rigged model in a multi-model file")
+    exhibit.add_argument("--species", required=True)
+    exhibit.add_argument("--clips", nargs="+", help="clip stems to include")
+    exhibit.add_argument("-o", "--output", required=True, help="destination .manis file")
+    exhibit.set_defaults(func=cmd_exhibit)
 
     args = ap.parse_args()
     if args.quiet:
